@@ -78,6 +78,7 @@ export interface ServerGameState {
     players: PlayerGameState[];
     neighStack: NeighStackEntry[];
     neighWindowExpiresAt: number | null;
+    neighMinExpiresAt: number | null;
     neighPassedPlayerIds: string[];
     recentPlay: RecentPlayInfo | null;
     pendingChoice: PendingChoice | null;
@@ -311,6 +312,7 @@ export function createInitialGameState(
         })),
         neighStack: [],
         neighWindowExpiresAt: null,
+        neighMinExpiresAt: null,
         neighPassedPlayerIds: [],
         recentPlay: null,
         pendingChoice: null,
@@ -881,7 +883,9 @@ export function handleActionPlay(
                 p.hand.some((c) => getCardDef(c.cardId).type === 'instant')
         );
 
-    state.neighWindowExpiresAt = Date.now() + (anyoneCanNeigh ? NEIGH_WINDOW_MS : NEIGH_MIN_BUFFER_MS);
+    const now = Date.now();
+    state.neighMinExpiresAt = now + NEIGH_MIN_BUFFER_MS;
+    state.neighWindowExpiresAt = now + (anyoneCanNeigh ? NEIGH_WINDOW_MS : NEIGH_MIN_BUFFER_MS);
     const targetName =
         resolvedTarget !== playerId ? `（目標：${getPlayer(state, resolvedTarget).name}）` : '';
     addLog(state, `${current.name} 打出了「${def.name}」${targetName}`, 'magic');
@@ -944,8 +948,10 @@ export function handleNeighPlay(
                 p.hand.some((c) => getCardDef(c.cardId).type === 'instant')
         );
 
+    const now = Date.now();
+    state.neighMinExpiresAt = now + NEIGH_MIN_BUFFER_MS;
     state.neighWindowExpiresAt =
-        Date.now() + (anyoneCanCounter ? NEIGH_WINDOW_MS : NEIGH_MIN_BUFFER_MS);
+        now + (anyoneCanCounter ? NEIGH_WINDOW_MS : NEIGH_MIN_BUFFER_MS);
     addLog(state, `🚫 ${player.name} 打出「${def.name}」！`, 'neigh');
     pushSound(state, 'neigh');
     return null;
@@ -957,7 +963,10 @@ export function handleNeighPass(state: ServerGameState, playerId: string): void 
         state.neighPassedPlayerIds.push(playerId);
     }
     if (areAllEligibleNeighsPassed(state)) {
-        const shortened = Date.now() + NEIGH_MIN_BUFFER_MS;
+        // 嚴格確保本張牌至少停滿 10 秒；若已超過 10 秒才全員略過，則留 600ms 順暢結算
+        const now = Date.now();
+        const minEnd = state.neighMinExpiresAt ?? now + NEIGH_MIN_BUFFER_MS;
+        const shortened = Math.max(minEnd, now + 600);
         if (!state.neighWindowExpiresAt || state.neighWindowExpiresAt > shortened) {
             state.neighWindowExpiresAt = shortened;
         }
@@ -1016,6 +1025,7 @@ export function resolveNeighStack(state: ServerGameState): void {
     }
     state.neighStack = [];
     state.neighWindowExpiresAt = null;
+    state.neighMinExpiresAt = null;
     state.neighPassedPlayerIds = [];
 
     state.playsUsed += 1;

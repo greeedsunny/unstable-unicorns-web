@@ -8,7 +8,7 @@ export const MAX_PLAYERS = 5;
 
 /** 嘶鳴最長等待 30 秒，全員略過後保留 1.2 秒出牌展示緩衝 */
 export const NEIGH_WINDOW_MS = 30000;
-export const NEIGH_MIN_BUFFER_MS = 1200;
+export const NEIGH_MIN_BUFFER_MS = 10000;
 
 export const TURN_TIMER_OPTIONS: { value: TurnTimerOption; label: string; desc: string }[] = [
     { value: 0, label: '不限時', desc: '跟朋友輕鬆思考' },

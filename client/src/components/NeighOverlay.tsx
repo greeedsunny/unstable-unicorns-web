@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Eye, EyeOff, ShieldAlert, Sparkles, Zap } from 'lucide-react';
 import { getCardDef } from '@shared/cards/coreDeck';
-import { NEIGH_WINDOW_MS } from '@shared/constants';
+import { NEIGH_MIN_BUFFER_MS, NEIGH_WINDOW_MS } from '@shared/constants';
 import type { ClientGameView } from '@shared/types';
 import { soundEngine } from '../audio/soundEngine';
 import { CardView } from './CardView';
@@ -20,16 +20,22 @@ export function NeighOverlay({
     onNeighPass,
 }: NeighOverlayProps) {
     const [remainingMs, setRemainingMs] = useState(NEIGH_WINDOW_MS);
+    const [barMaxMs, setBarMaxMs] = useState(NEIGH_WINDOW_MS);
     const [hidden, setHidden] = useState(false);
 
-    // 每當有新出牌或新嘶鳴連鎖加入，自動重新展開視窗
+    const firstCardUid = state.neighStack[0]?.card.uid ?? null;
+
+    // 只有「新出牌」或「有人打出新嘶鳴」時才自動展開；AI 略過縮短倒數時不會打斷「看桌面」
     useEffect(() => {
         setHidden(false);
-    }, [state.neighWindowExpiresAt, state.neighStack.length]);
+    }, [firstCardUid, state.neighStack.length]);
 
     useEffect(() => {
         const expires = state.neighWindowExpiresAt;
         if (!expires) return;
+
+        const initialLeft = Math.max(0, expires - Date.now());
+        setBarMaxMs(initialLeft > NEIGH_MIN_BUFFER_MS + 500 ? NEIGH_WINDOW_MS : NEIGH_MIN_BUFFER_MS);
 
         const tick = () => {
             setRemainingMs(Math.max(0, expires - Date.now()));
@@ -52,7 +58,7 @@ export function NeighOverlay({
 
     const neighEntries = state.neighStack.slice(1);
     const willResolve = state.neighStack.length % 2 === 1;
-    const pct = Math.min(100, (remainingMs / NEIGH_WINDOW_MS) * 100);
+    const pct = Math.min(100, (remainingMs / Math.max(1, barMaxMs)) * 100);
 
     const myPlayer = state.players.find((p) => p.id === myPlayerId);
     const myInstants = (myPlayer?.hand || []).filter(
@@ -76,7 +82,7 @@ export function NeighOverlay({
                     className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gradient-to-r from-pink-400 to-amber-300 px-3 py-1 font-cute text-xs font-black text-purple-950 shadow hover:brightness-105"
                 >
                     <Eye className="h-3.5 w-3.5" />
-                    顯示嘶鳴視窗
+                    顯示出牌視窗
                 </button>
             </div>
         );
@@ -101,8 +107,8 @@ export function NeighOverlay({
                 {/* 狀態標題 */}
                 <div
                     className={`mt-5 mb-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-cute text-xs font-black sm:mt-0 ${willResolve
-                            ? 'bg-emerald-400/25 text-emerald-100 ring-1 ring-emerald-300/50'
-                            : 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-300/60'
+                        ? 'bg-emerald-400/25 text-emerald-100 ring-1 ring-emerald-300/50'
+                        : 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-300/60'
                         }`}
                 >
                     {willResolve ? <Sparkles className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
@@ -147,7 +153,7 @@ export function NeighOverlay({
                     </div>
                 )}
 
-                {/* 30 秒倒數星軌條 */}
+                {/* 倒數星軌條（至少 10 秒展示，可嘶鳴時最長 30 秒） */}
                 <div className="w-full overflow-hidden rounded-full bg-white/15 p-0.5">
                     <div
                         style={{ width: `${pct}%` }}
@@ -174,8 +180,8 @@ export function NeighOverlay({
                                             onNeighPlay(inst.uid);
                                         }}
                                         className={`flex-1 rounded-2xl px-4 py-2.5 font-cute text-sm font-black shadow-lg transition hover:brightness-110 active:scale-95 ${isSuper
-                                                ? 'bg-gradient-to-r from-amber-300 via-pink-400 to-rose-500 text-white'
-                                                : 'bg-gradient-to-r from-rose-500 to-pink-500 text-white'
+                                            ? 'bg-gradient-to-r from-amber-300 via-pink-400 to-rose-500 text-white'
+                                            : 'bg-gradient-to-r from-rose-500 to-pink-500 text-white'
                                             }`}
                                     >
                                         🚫 {def.name}
@@ -196,7 +202,7 @@ export function NeighOverlay({
                     </div>
                 ) : (
                     <p className="mt-3 text-xs text-purple-200/85">
-                        {hasPassed ? '已略過，等待魔法結算中…' : '等待魔法生效中…'}
+                        {hasPassed ? '已略過，展示卡片效果中…' : '展示卡片效果中，等待結算…'}
                     </p>
                 )}
             </div>
