@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useLayoutEffect, useRef,} from 'react';
 import {
-    ArrowLeft,
-    ArrowRight,
     ArrowUpDown,
     Bot,
     Clock,
@@ -83,10 +81,28 @@ export function GameBoard({
     const [discardFilter, setDiscardFilter] = useState<'all' | 'unicorn' | 'magic' | 'instant' | 'modifier'>('all');
     const [turnSecLeft, setTurnSecLeft] = useState<number | null>(null);
 
-    // 手牌自由排序狀態（僅影響本機顯示，即時反應無延遲）
+    // 手牌自由排序狀態（隨時長按抬起左右拖曳，僅影響本機顯示）
     const [handOrder, setHandOrder] = useState<string[]>([]);
-    const [reorderMode, setReorderMode] = useState(false);
     const [draggingUid, setDraggingUid] = useState<string | null>(null);
+
+    const handListRef = useRef<HTMLDivElement | null>(null);
+    const handItemRefs = useRef > (new Map());
+    const handOrderRef = useRef<string[]>([]);
+    const suppressClickUntilRef = useRef(0);
+    const lastTouchAtRef = useRef(0);
+    const lastSwapAtRef = useRef(0);
+    const dragRef = useRef<{
+        uid: string;
+        mode: 'touch' | 'mouse';
+        phase: 'pressing' | 'dragging';
+        startClientX: number;
+        startClientY: number;
+        lastClientX: number;
+        initialOffsetLeft: number;
+        initialScrollLeft: number;
+        timerId: number | null;
+        rafId: number | null;
+    } | null>(null);
 
     const me = state.players.find((p) => p.id === myPlayerId);
     const opponents = state.players.filter((p) => p.id !== myPlayerId);
@@ -122,6 +138,223 @@ export function GameBoard({
         return result;
     }, [rawHand, handOrder]);
 
+    handOrderRef.current = orderedHand.map((c) => c.uid);
+
+    const applyDragTransform = (session: NonNullable<typeof dragRef.current>) => {
+        const container = handListRef.current;
+        const el = handItemRefs.current.get(session.uid);
+        if (!container || !el) return null;
+        const tx =
+            session.lastClientX -
+            session.startClientX +
+            (container.scrollLeft - session.initialScrollLeft) -
+            (el.offsetLeft - session.initialOffsetLeft);
+        el.style.transform = `translate3d(${tx}px, -16px, 0) scale(1.06)`;
+        return { container, el, tx };
+    };
+
+    const updateDragAndSwap = (session: NonNullable<typeof dragRef.current>) => {
+        const res = applyDragTransform(session);
+        if (!res) return;
+        const { container, el, tx } = res;
+
+        const now = Date.now();
+        if (now - lastSwapAtRef.current < 55) return;
+
+        const containerRect = container.getBoundingClientRect();
+        const visualCenterX =
+            containerRect.left + el.offsetLeft - container.scrollLeft + tx + el.offsetWidth / 2;
+        const order = handOrderRef.current;
+        const idx = order.indexOf(session.uid);
+        if (idx === -1) return;
+
+        let targetIdx = -1;
+        if (idx > 0) {
+            const leftEl = handItemRefs.current.get(order[idx - 1]);
+            if (leftEl) {
+                const r = leftEl.getBoundingClientRect();
+                if (visualCenterX < r.left + r.width * 0.5) {
+                    targetIdx = idx - 1;
+                }
+            }
+        }
+        if (targetIdx === -1 && idx < order.length - 1) {
+            const rightEl = handItemRefs.current.get(order[idx + 1]);
+            if (rightEl) {
+                const r = rightEl.getBoundingClientRect();
+                if (visualCenterX > r.left + r.width * 0.5) {
+                    targetIdx = idx + 1;
+                }
+            }
+        }
+
+        if (targetIdx !== -1) {
+            lastSwapAtRef.current = now;
+            soundEngine.play('click');
+            const swapTo = targetIdx;
+            setHandOrder((prev) => {
+                const base = prev.length > 0 ? [...prev] : [...handOrderRef.current];
+                const from = base.indexOf(session.uid);
+                if (from === -1 || swapTo < 0 || swapTo >= base.length || from === swapTo) {
+                    return base;
+                }
+                const [moved] = base.splice(from, 1);
+                base.splice(swapTo, 0, moved);
+                return base;
+            });
+        }
+    };
+
+    const finishHandDrag = () => {
+        const session = dragRef.current;
+        if (!session) return;
+        if (session.timerId !== null) window.clearTimeout(session.timerId);
+        if (session.rafId !== null) window.cancelAnimationFrame(session.rafId);
+
+        const el = handItemRefs.current.get(session.uid);
+        if (el) el.style.transform = '';
+
+        if (session.phase === 'dragging') {
+            suppressClickUntilRef.current = Date.now() + 380;
+            setDraggingUid(null);
+        }
+        dragRef.current = null;
+    };
+
+    const activateHandDrag = (session: NonNullable<typeof dragRef.current>) => {
+        if (dragRef.current !== session || session.phase !== 'pressing') return;
+        const container = handListRef.current;
+        const el = handItemRefs.current.get(session.uid);
+        if (!container || !el) {
+            finishHandDrag();
+            return;
+        }
+
+        session.phase = 'dragging';
+        session.timerId = null;
+        session.startClientX = session.lastClientX;
+        session.initialOffsetLeft = el.offsetLeft;
+        session.initialScrollLeft = container.scrollLeft;
+        suppressClickUntilRef.current = Date.now() + 600;
+
+        soundEngine.play('click');
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            navigator.vibrate(18);
+        }
+        setDraggingUid(session.uid);
+        applyDragTransform(session);
+
+        // 拖到最左／最右邊緣時自動平滑捲動手牌列
+        const stepAutoScroll = () => {
+            if (dragRef.current !== session || session.phase !== 'dragging') return;
+            const box = handListRef.current;
+            if (box) {
+                const rect = box.getBoundingClientRect();
+                const edge = 42;
+                if (session.lastClientX < rect.left + edge && box.scrollLeft > 0) {
+                    box.scrollLeft -= 7;
+                    updateDragAndSwap(session);
+                } else if (
+                    session.lastClientX > rect.right - edge &&
+                    box.scrollLeft < box.scrollWidth - box.clientWidth
+                ) {
+                    box.scrollLeft += 7;
+                    updateDragAndSwap(session);
+                }
+            }
+            session.rafId = window.requestAnimationFrame(stepAutoScroll);
+        };
+        session.rafId = window.requestAnimationFrame(stepAutoScroll);
+    };
+
+    // 換位重繪當下立即同步位移，避免卡片閃跳
+    useLayoutEffect(() => {
+        const session = dragRef.current;
+        if (session && session.phase === 'dragging') {
+            applyDragTransform(session);
+        }
+    }, [handOrder, draggingUid]);
+
+    // 若拖曳中的牌被場上效果移出手牌，自動結束拖曳
+    useEffect(() => {
+        const session = dragRef.current;
+        if (session && !rawHand.some((c) => c.uid === session.uid)) {
+            finishHandDrag();
+        }
+    }, [rawHandKey]);
+
+    // 綁定全域非 passive touchmove 與 mousemove，確保手機端拖曳時鎖住捲動
+    useEffect(() => {
+        const onTouchMove = (e: TouchEvent) => {
+            const session = dragRef.current;
+            if (!session || session.mode !== 'touch') return;
+            const touch = e.touches[0];
+            if (!touch) return;
+
+            if (session.phase === 'pressing') {
+                const dx = Math.abs(touch.clientX - session.startClientX);
+                const dy = Math.abs(touch.clientY - session.startClientY);
+                if (dx > 8 || dy > 8) {
+                    finishHandDrag();
+                } else {
+                    session.lastClientX = touch.clientX;
+                }
+                return;
+            }
+
+            e.preventDefault();
+            session.lastClientX = touch.clientX;
+            updateDragAndSwap(session);
+        };
+
+        const onTouchEnd = () => {
+            if (dragRef.current?.mode === 'touch') {
+                finishHandDrag();
+            }
+        };
+
+        const onMouseMove = (e: MouseEvent) => {
+            const session = dragRef.current;
+            if (!session || session.mode !== 'mouse') return;
+
+            if (session.phase === 'pressing') {
+                const dx = Math.abs(e.clientX - session.startClientX);
+                const dy = Math.abs(e.clientY - session.startClientY);
+                if (dx > 8 || dy > 8) {
+                    finishHandDrag();
+                } else {
+                    session.lastClientX = e.clientX;
+                }
+                return;
+            }
+
+            e.preventDefault();
+            session.lastClientX = e.clientX;
+            updateDragAndSwap(session);
+        };
+
+        const onMouseUp = () => {
+            if (dragRef.current?.mode === 'mouse') {
+                finishHandDrag();
+            }
+        };
+
+        window.addEventListener('touchmove', onTouchMove, { passive: false });
+        window.addEventListener('touchend', onTouchEnd);
+        window.addEventListener('touchcancel', onTouchEnd);
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+
+        return () => {
+            window.removeEventListener('touchmove', onTouchMove);
+            window.removeEventListener('touchend', onTouchEnd);
+            window.removeEventListener('touchcancel', onTouchEnd);
+            window.removeEventListener('mousemove', onMouseMove);
+            window.removeEventListener('mouseup', onMouseUp);
+            finishHandDrag();
+        };
+    }, []);
+
     useEffect(() => {
         if (!state.turnExpiresAt || state.phase !== 'action') {
             setTurnSecLeft(null);
@@ -152,30 +385,45 @@ export function GameBoard({
 
     if (!me) return null;
 
-    const moveHandCard = (uid: string, delta: -1 | 1) => {
-        soundEngine.play('click');
-        setHandOrder((prev) => {
-            const base = prev.length > 0 ? [...prev] : rawHand.map((c) => c.uid);
-            const idx = base.indexOf(uid);
-            const nextIdx = idx + delta;
-            if (idx === -1 || nextIdx < 0 || nextIdx >= base.length) return base;
-            [base[idx], base[nextIdx]] = [base[nextIdx], base[idx]];
-            return base;
-        });
+    const startHandTouch = (e: React.TouchEvent, uid: string) => {
+        if (e.touches.length !== 1 || orderedHand.length < 2) return;
+        lastTouchAtRef.current = Date.now();
+        finishHandDrag();
+        const touch = e.touches[0];
+        const session: NonNullable<typeof dragRef.current> = {
+            uid,
+            mode: 'touch',
+            phase: 'pressing',
+            startClientX: touch.clientX,
+            startClientY: touch.clientY,
+            lastClientX: touch.clientX,
+            initialOffsetLeft: 0,
+            initialScrollLeft: 0,
+            timerId: null,
+            rafId: null,
+        };
+        dragRef.current = session;
+        session.timerId = window.setTimeout(() => activateHandDrag(session), 240);
     };
 
-    const reorderHandByDrop = (sourceUid: string, targetUid: string) => {
-        if (!sourceUid || sourceUid === targetUid) return;
-        soundEngine.play('click');
-        setHandOrder((prev) => {
-            const base = prev.length > 0 ? [...prev] : rawHand.map((c) => c.uid);
-            const from = base.indexOf(sourceUid);
-            const to = base.indexOf(targetUid);
-            if (from === -1 || to === -1) return base;
-            const [moved] = base.splice(from, 1);
-            base.splice(to, 0, moved);
-            return base;
-        });
+    const startHandMouse = (e: React.MouseEvent, uid: string) => {
+        if (e.button !== 0 || orderedHand.length < 2) return;
+        if (Date.now() - lastTouchAtRef.current < 600) return;
+        finishHandDrag();
+        const session: NonNullable<typeof dragRef.current> = {
+            uid,
+            mode: 'mouse',
+            phase: 'pressing',
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            lastClientX: e.clientX,
+            initialOffsetLeft: 0,
+            initialScrollLeft: 0,
+            timerId: null,
+            rafId: null,
+        };
+        dragRef.current = session;
+        session.timerId = window.setTimeout(() => activateHandDrag(session), 220);
     };
 
     const sortHandByType = () => {
@@ -190,9 +438,10 @@ export function GameBoard({
     };
 
     const openHandCard = (inst: CardInstance) => {
+        if (Date.now() < suppressClickUntilRef.current) return;
         const def = getCardDef(inst.cardId);
         soundEngine.play('click');
-        if (reorderMode || !isMyTurn) {
+        if (!isMyTurn) {
             setZoomCard(def);
             return;
         }
@@ -571,35 +820,26 @@ export function GameBoard({
                             )}
                         </div>
                     </section>
-                    
-                    {/* 自己的手牌與排序／行動按鈕 */}
-                    <section className="glass-panel rounded-3xl p-3">                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+
+                    {/* 自己的手牌與長按拖曳排序／行動按鈕 */}
+                    <section className="glass-panel rounded-3xl p-3">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-cute text-xs font-bold text-pink-100 sm:text-sm">
-                                    我的手牌（{me.handCount} 張・可拖曳排序）
+                                    我的手牌（{me.handCount} 張・長按拖曳排序）
                                 </span>
-                                {orderedHand.length >= 2 && (
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            soundEngine.play('click');
-                                            setReorderMode((v) => !v);
-                                        }}
-                                        className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition ${reorderMode
-                                                ? 'border-amber-200 bg-amber-300 text-purple-950 shadow'
-                                                : 'border-white/20 bg-white/10 text-purple-100 hover:bg-white/20'
-                                            }`}
-                                    >
-                                        <ArrowUpDown className="h-3 w-3" />
-                                        {reorderMode ? '完成排序' : '整理順序'}
-                                    </button>
+                                {draggingUid && (
+                                    <span className="rounded-full bg-amber-300 px-2 py-0.5 text-[10px] font-black text-purple-950 shadow">
+                                        左右拖曳換位中
+                                    </span>
                                 )}
-                                {reorderMode && orderedHand.length >= 2 && (
+                                {orderedHand.length >= 2 && !draggingUid && (
                                     <button
                                         type="button"
                                         onClick={sortHandByType}
-                                        className="rounded-xl border border-pink-200/40 bg-pink-400/25 px-2.5 py-1 text-[11px] font-bold text-pink-100 hover:bg-pink-400/40"
+                                        className="inline-flex items-center gap-1 rounded-xl border border-pink-200/40 bg-pink-400/20 px-2.5 py-1 text-[11px] font-bold text-pink-100 transition hover:bg-pink-400/35"
                                     >
+                                        <ArrowUpDown className="h-3 w-3" />
                                         依類別排序
                                     </button>
                                 )}
@@ -634,27 +874,36 @@ export function GameBoard({
                             )}
                         </div>
 
-                        <div className="flex gap-2.5 overflow-x-auto pb-1.5 pt-1">
+                        <div
+                            ref={handListRef}
+                            className="relative -mt-4 flex gap-2.5 overflow-x-auto px-1.5 pt-6 pb-2"
+                        >
                             {orderedHand.length === 0 ? (
                                 <p className="py-6 text-xs text-purple-200/70">目前沒有手牌</p>
                             ) : (
-                                orderedHand.map((inst, idx) => {
+                                orderedHand.map((inst) => {
                                     const def = getCardDef(inst.cardId);
+                                    const isDragging = draggingUid === inst.uid;
                                     return (
                                         <div
                                             key={inst.uid}
-                                            draggable
-                                            onDragStart={() => setDraggingUid(inst.uid)}
-                                            onDragOver={(e) => e.preventDefault()}
-                                            onDrop={(e) => {
-                                                e.preventDefault();
-                                                if (draggingUid) {
-                                                    reorderHandByDrop(draggingUid, inst.uid);
+                                            ref={(node) => {
+                                                if (node) {
+                                                    handItemRefs.current.set(inst.uid, node);
+                                                } else {
+                                                    handItemRefs.current.delete(inst.uid);
                                                 }
-                                                setDraggingUid(null);
                                             }}
-                                            onDragEnd={() => setDraggingUid(null)}
-                                            className={`flex shrink-0 flex-col items-center gap-1.5 transition ${draggingUid === inst.uid ? 'opacity-50' : ''
+                                            onTouchStart={(e) => startHandTouch(e, inst.uid)}
+                                            onMouseDown={(e) => startHandMouse(e, inst.uid)}
+                                            onContextMenu={(e) => e.preventDefault()}
+                                            style={{
+                                                WebkitTouchCallout: 'none',
+                                                WebkitUserSelect: 'none',
+                                            }}
+                                            className={`relative flex shrink-0 select-none flex-col items-center rounded-2xl ${isDragging
+                                                    ? 'z-30 cursor-grabbing ring-4 ring-amber-300/90 shadow-[0_18px_36px_rgba(251,191,36,0.55)] will-change-transform'
+                                                    : 'cursor-grab transition-transform duration-150'
                                                 }`}
                                         >
                                             <CardView
@@ -663,28 +912,6 @@ export function GameBoard({
                                                 selected={selectedHandCard?.uid === inst.uid}
                                                 onClick={() => openHandCard(inst)}
                                             />
-                                            {reorderMode && (
-                                                <div className="flex w-full items-center justify-between gap-1 px-1">
-                                                    <button
-                                                        type="button"
-                                                        disabled={idx === 0}
-                                                        onClick={() => moveHandCard(inst.uid, -1)}
-                                                        aria-label="往左移"
-                                                        className="flex flex-1 items-center justify-center rounded-lg border border-white/20 bg-white/15 py-1 text-white hover:bg-white/30 disabled:opacity-30"
-                                                    >
-                                                        <ArrowLeft className="h-3.5 w-3.5" />
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={idx === orderedHand.length - 1}
-                                                        onClick={() => moveHandCard(inst.uid, 1)}
-                                                        aria-label="往右移"
-                                                        className="flex flex-1 items-center justify-center rounded-lg border border-white/20 bg-white/15 py-1 text-white hover:bg-white/30 disabled:opacity-30"
-                                                    >
-                                                        <ArrowRight className="h-3.5 w-3.5" />
-                                                    </button>
-                                                </div>
-                                            )}
                                         </div>
                                     );
                                 })
