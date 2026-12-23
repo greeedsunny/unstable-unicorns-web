@@ -1,0 +1,1189 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+    ArrowLeft,
+    ArrowRight,
+    ArrowUpDown,
+    Bot,
+    Clock,
+    Crown,
+    Eye,
+    EyeOff,
+    Layers,
+    LogOut,
+    RotateCcw,
+    ScrollText,
+    Sparkles,
+    WifiOff,
+    X,
+} from 'lucide-react';
+import { getCardDef } from '@shared/cards/coreDeck';
+import { WIN_UNICORN_COUNT } from '@shared/constants';
+import type {
+    CardColor,
+    CardDefinition,
+    CardInstance,
+    ClientGameView,
+    ClientMessage,
+    ClientPlayerView,
+} from '@shared/types';
+import { soundEngine } from '../audio/soundEngine';
+import { ActionLog } from './ActionLog';
+import { CardView } from './CardView';
+import { ChoiceOverlay } from './ChoiceOverlay';
+import { NeighOverlay } from './NeighOverlay';
+
+interface GameBoardProps {
+    state: ClientGameView;
+    myPlayerId: string;
+    sendMessage: (msg: ClientMessage) => void;
+    onConvertToAI: (playerId: string) => void;
+    onRestart: () => void;
+    onLeave: () => void;
+}
+
+const AVATAR_BG: Record<CardColor, string> = {
+    pink: 'from-pink-300 to-rose-400',
+    lavender: 'from-violet-300 to-purple-400',
+    sky: 'from-sky-300 to-indigo-400',
+    mint: 'from-emerald-300 to-teal-400',
+    peach: 'from-orange-200 to-pink-300',
+    gold: 'from-amber-200 to-yellow-400',
+    rainbow: 'from-pink-300 via-amber-200 to-sky-300',
+    midnight: 'from-indigo-400 to-purple-700',
+};
+
+const TYPE_SORT_ORDER: Record<CardDefinition['type'], number> = {
+    magical: 1,
+    basic: 2,
+    baby: 3,
+    upgrade: 4,
+    downgrade: 5,
+    magic: 6,
+    instant: 7,
+};
+
+export function GameBoard({
+    state,
+    myPlayerId,
+    sendMessage,
+    onConvertToAI,
+    onRestart,
+    onLeave,
+}: GameBoardProps) {
+    const [selectedHandCard, setSelectedHandCard] = useState<CardInstance | null>(null);
+    const [hidePlayModal, setHidePlayModal] = useState(false);
+    const [targetPlayerId, setTargetPlayerId] = useState<string>(myPlayerId);
+    const [zoomCard, setZoomCard] = useState<CardDefinition | null>(null);
+    const [inspectOpponentId, setInspectOpponentId] = useState<string | null>(null);
+    const [hideInspectModal, setHideInspectModal] = useState(false);
+    const [hideWinnerModal, setHideWinnerModal] = useState(false);
+    const [showLogDrawer, setShowLogDrawer] = useState(false);
+    const [showDiscardModal, setShowDiscardModal] = useState(false);
+    const [discardFilter, setDiscardFilter] = useState<'all' | 'unicorn' | 'magic' | 'instant' | 'modifier'>('all');
+    const [turnSecLeft, setTurnSecLeft] = useState<number | null>(null);
+
+    // 手牌自由排序狀態（僅影響本機顯示，即時反應無延遲）
+    const [handOrder, setHandOrder] = useState<string[]>([]);
+    const [reorderMode, setReorderMode] = useState(false);
+    const [draggingUid, setDraggingUid] = useState<string | null>(null);
+
+    const me = state.players.find((p) => p.id === myPlayerId);
+    const opponents = state.players.filter((p) => p.id !== myPlayerId);
+    const currentActor = state.players.find((p) => p.id === state.currentPlayerId);
+    const isMyTurn = state.phase === 'action' && state.currentPlayerId === myPlayerId;
+    const amIHost = Boolean(me?.isHost);
+    const inspectedOpponent = opponents.find((o) => o.id === inspectOpponentId) || null;
+    const winner = state.winnerId ? state.players.find((p) => p.id === state.winnerId) : null;
+
+    const rawHand = me?.hand ?? [];
+    const rawHandKey = rawHand.map((c) => c.uid).join(',');
+
+    // 同步手牌異動：保留原有排序，新抽到的牌接在最右側
+    useEffect(() => {
+        const currentUids = rawHand.map((c) => c.uid);
+        setHandOrder((prev) => {
+            const kept = prev.filter((uid) => currentUids.includes(uid));
+            const added = currentUids.filter((uid) => !kept.includes(uid));
+            return [...kept, ...added];
+        });
+    }, [rawHandKey]);
+
+    const orderedHand = useMemo(() => {
+        const byUid = new Map(rawHand.map((c) => [c.uid, c]));
+        const result: CardInstance[] = [];
+        for (const uid of handOrder) {
+            const card = byUid.get(uid);
+            if (card) result.push(card);
+        }
+        for (const card of rawHand) {
+            if (!handOrder.includes(card.uid)) result.push(card);
+        }
+        return result;
+    }, [rawHand, handOrder]);
+
+    useEffect(() => {
+        if (!state.turnExpiresAt || state.phase !== 'action') {
+            setTurnSecLeft(null);
+            return;
+        }
+        const update = () => {
+            const secs = Math.max(0, Math.ceil((state.turnExpiresAt! - Date.now()) / 1000));
+            setTurnSecLeft(secs);
+        };
+        update();
+        const id = window.setInterval(update, 250);
+        return () => window.clearInterval(id);
+    }, [state.turnExpiresAt, state.phase]);
+
+    // 換回合或進入其他階段時關閉尚未打出的手牌彈窗
+    useEffect(() => {
+        if (!isMyTurn) {
+            setSelectedHandCard(null);
+            setHidePlayModal(false);
+        }
+    }, [isMyTurn]);
+
+    useEffect(() => {
+        if (state.phase === 'finished') {
+            setHideWinnerModal(false);
+        }
+    }, [state.phase, state.winnerId]);
+
+    if (!me) return null;
+
+    const moveHandCard = (uid: string, delta: -1 | 1) => {
+        soundEngine.play('click');
+        setHandOrder((prev) => {
+            const base = prev.length > 0 ? [...prev] : rawHand.map((c) => c.uid);
+            const idx = base.indexOf(uid);
+            const nextIdx = idx + delta;
+            if (idx === -1 || nextIdx < 0 || nextIdx >= base.length) return base;
+            [base[idx], base[nextIdx]] = [base[nextIdx], base[idx]];
+            return base;
+        });
+    };
+
+    const reorderHandByDrop = (sourceUid: string, targetUid: string) => {
+        if (!sourceUid || sourceUid === targetUid) return;
+        soundEngine.play('click');
+        setHandOrder((prev) => {
+            const base = prev.length > 0 ? [...prev] : rawHand.map((c) => c.uid);
+            const from = base.indexOf(sourceUid);
+            const to = base.indexOf(targetUid);
+            if (from === -1 || to === -1) return base;
+            const [moved] = base.splice(from, 1);
+            base.splice(to, 0, moved);
+            return base;
+        });
+    };
+
+    const sortHandByType = () => {
+        soundEngine.play('click');
+        const sorted = [...orderedHand].sort((a, b) => {
+            const defA = getCardDef(a.cardId);
+            const defB = getCardDef(b.cardId);
+            const diff = TYPE_SORT_ORDER[defA.type] - TYPE_SORT_ORDER[defB.type];
+            return diff !== 0 ? diff : defA.name.localeCompare(defB.name, 'zh-Hant');
+        });
+        setHandOrder(sorted.map((c) => c.uid));
+    };
+
+    const openHandCard = (inst: CardInstance) => {
+        const def = getCardDef(inst.cardId);
+        soundEngine.play('click');
+        if (reorderMode || !isMyTurn) {
+            setZoomCard(def);
+            return;
+        }
+        if (def.type === 'downgrade' && opponents.length > 0) {
+            const leader = [...opponents].sort((a, b) => b.effectiveUnicorns - a.effectiveUnicorns)[0];
+            setTargetPlayerId(leader.id);
+        } else {
+            setTargetPlayerId(myPlayerId);
+        }
+        setSelectedHandCard(inst);
+        setHidePlayModal(false);
+    };
+
+    const handleConfirmPlay = () => {
+        if (!selectedHandCard) return;
+        soundEngine.play('magic');
+        sendMessage({
+            type: 'action_play',
+            cardUid: selectedHandCard.uid,
+            targetPlayerId,
+        });
+        setSelectedHandCard(null);
+        setHidePlayModal(false);
+    };
+
+    const selectedDef = selectedHandCard ? getCardDef(selectedHandCard.cardId) : null;
+    const needsTargetChoice =
+        selectedDef && (selectedDef.type === 'upgrade' || selectedDef.type === 'downgrade');
+
+    const renderPlayerHeader = (player: ClientPlayerView, compact = false) => {
+        const isTurn = state.currentPlayerId === player.id && state.phase !== 'finished';
+        return (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-2">
+                    <div
+                        className={`flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-purple-950 shadow ${AVATAR_BG[player.avatarColor]
+                            } ${compact ? 'h-7 w-7' : 'h-8 w-8'}`}
+                    >
+                        {player.isAI ? (
+                            <Bot className="h-4 w-4" />
+                        ) : player.isHost ? (
+                            <Crown className="h-4 w-4" />
+                        ) : (
+                            <span className="font-cute text-xs font-black">{player.name.slice(0, 1)}</span>
+                        )}
+                    </div>
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                            <span className="truncate font-cute text-xs font-black text-white sm:text-sm">
+                                {player.name}
+                            </span>
+                            {isTurn && (
+                                <span className="rounded-full bg-amber-300 px-1.5 py-0.5 text-[9px] font-black text-purple-950">
+                                    回合中
+                                </span>
+                            )}
+                            {!player.connected && !player.isAI && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/80 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                    <WifiOff className="h-2.5 w-2.5" />
+                                    離線
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] text-purple-200/90 sm:text-[11px]">
+                            <span className={player.isPanda ? 'text-amber-200' : 'font-bold text-pink-200'}>
+                                {player.isPanda
+                                    ? `🐼 熊貓化（${player.stable.length}隻）`
+                                    : `🦄 ${player.effectiveUnicorns} / ${WIN_UNICORN_COUNT}`}
+                            </span>
+                            <span>手牌 {player.handCount}</span>
+                        </div>
+                    </div>
+                </div>
+
+                {/* 房主可一鍵把離線玩家轉為 AI */}
+                <div className="flex items-center gap-1">
+                    {amIHost && !player.connected && !player.isAI && !player.isHost && (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                soundEngine.play('click');
+                                onConvertToAI(player.id);
+                            }}
+                            className="rounded-lg bg-amber-300 px-2 py-1 text-[10px] font-black text-purple-950 shadow hover:bg-amber-200"
+                        >
+                            轉為 AI
+                        </button>
+                    )}
+                    {player.handRevealed && player.hand && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-400/30 px-1.5 py-0.5 text-[9px] font-bold text-sky-100">
+                            <Eye className="h-2.5 w-2.5" />
+                            公開手牌
+                        </span>
+                    )}
+                </div>
+            </div>
+        );
+    };
+
+    const renderZonePills = (player: ClientPlayerView) => {
+        if (player.upgrades.length === 0 && player.downgrades.length === 0) return null;
+        return (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+                {player.upgrades.map((c) => {
+                    const def = getCardDef(c.cardId);
+                    return (
+                        <button
+                            key={c.uid}
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                soundEngine.play('click');
+                                setZoomCard(def);
+                            }}
+                            className="rounded-full border border-amber-300/60 bg-amber-400/25 px-2 py-0.5 text-[10px] font-bold text-amber-100 hover:bg-amber-400/40"
+                        >
+                            ★ {def.name}
+                        </button>
+                    );
+                })}
+                {player.downgrades.map((c) => {
+                    const def = getCardDef(c.cardId);
+                    return (
+                        <button
+                            key={c.uid}
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                soundEngine.play('click');
+                                setZoomCard(def);
+                            }}
+                            className="rounded-full border border-violet-300/60 bg-violet-600/45 px-2 py-0.5 text-[10px] font-bold text-violet-100 hover:bg-violet-600/65"
+                        >
+                            ⚡ {def.name}
+                        </button>
+                    );
+                })}
+            </div>
+        );
+    };
+
+    const waitingForOtherChoice =
+        state.phase === 'resolving_choice' &&
+        state.pendingChoice &&
+        state.pendingChoice.playerId !== myPlayerId;
+
+    const waitingActorName = waitingForOtherChoice
+        ? state.players.find((p) => p.id === state.pendingChoice!.playerId)?.name
+        : null;
+
+    return (
+        <div className="relative z-10 flex h-full min-h-screen flex-col px-2.5 pt-2.5 pb-3 sm:px-4 sm:pt-3">
+            {/* 頂部資訊列（右側預留空間給固定音效開關） */}
+            <header className="glass-panel mb-2 flex items-center justify-between gap-2 rounded-2xl px-3 py-2 pr-24 sm:pr-28">
+                <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+                    <span className="font-cute text-sm font-black tracking-widest text-amber-200 sm:text-base">
+                        {state.roomCode}
+                    </span>
+                    <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-purple-100 sm:text-xs">
+                        第 {state.turnNumber} 回合
+                    </span>
+                    <span className="hidden rounded-full bg-pink-400/25 px-2.5 py-0.5 text-xs font-bold text-pink-100 sm:inline">
+                        我的獨角獸：{me.isPanda ? '熊貓化' : `${me.effectiveUnicorns} / ${WIN_UNICORN_COUNT}`}
+                    </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            soundEngine.play('click');
+                            setShowLogDrawer((v) => !v);
+                        }}
+                        className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-pink-100 hover:bg-white/20"
+                    >
+                        <ScrollText className="h-3.5 w-3.5 text-amber-300" />
+                        日誌
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            soundEngine.play('click');
+                            onLeave();
+                        }}
+                        className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-purple-100 hover:bg-white/20"
+                    >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">離開</span>
+                    </button>
+                </div>
+            </header>
+
+            {/* 主對戰區 */}
+            <div className="flex min-h-0 flex-1 gap-3">
+                <main className="flex min-w-0 flex-1 flex-col gap-2">
+                    {/* 對手區 — 手機精簡卡片列 */}
+                    <div className="flex gap-2 overflow-x-auto pb-1 lg:hidden">
+                        {opponents.map((opp) => (
+                            <div
+                                key={opp.id}
+                                onClick={() => {
+                                    soundEngine.play('click');
+                                    setInspectOpponentId(opp.id);
+                                    setHideInspectModal(false);
+                                }}
+                                className={`glass-panel w-44 shrink-0 cursor-pointer rounded-2xl p-2.5 transition active:scale-95 ${state.currentPlayerId === opp.id ? 'ring-2 ring-amber-300/80' : ''
+                                    }`}
+                            >
+                                {renderPlayerHeader(opp, true)}
+                                {renderZonePills(opp)}
+                                <p className="mt-1 text-[10px] text-purple-200/70">點擊查看馬廄卡片</p>
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* 對手區 — 窄畫面與寬畫面皆直接攤開所有玩家的馬廄卡片 */}
+                    <div
+                        className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${opponents.length >= 3 ? 'xl:grid-cols-3' : 'lg:grid-cols-2'
+                            }`}
+                    >
+                        {opponents.map((opp) => (
+                            <section
+                                key={opp.id}
+                                className={`glass-panel rounded-2xl p-2 transition sm:p-2.5 ${state.currentPlayerId === opp.id ? 'ring-2 ring-amber-300/80' : ''
+                                    }`}
+                            >
+                                <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0 flex-1">{renderPlayerHeader(opp, true)}</div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            soundEngine.play('click');
+                                            setInspectOpponentId(opp.id);
+                                            setHideInspectModal(false);
+                                        }}
+                                        className="shrink-0 rounded-lg border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-bold text-purple-100 hover:bg-white/20"
+                                    >
+                                        詳情
+                                    </button>
+                                </div>
+                                {renderZonePills(opp)}
+                                <div className="mt-1.5 flex gap-1.5 overflow-x-auto pb-1">
+                                    {opp.stable.length === 0 ? (
+                                        <span className="py-2 text-xs text-purple-200/60">馬廄目前是空的</span>
+                                    ) : (
+                                        opp.stable.map((c) => {
+                                            const def = getCardDef(c.cardId);
+                                            return (
+                                                <CardView
+                                                    key={c.uid}
+                                                    card={def}
+                                                    size="xs"
+                                                    onClick={() => {
+                                                        soundEngine.play('click');
+                                                        setZoomCard(def);
+                                                    }}
+                                                />
+                                            );
+                                        })
+                                    )}
+                                </div>
+                                {opp.handRevealed && opp.hand && opp.hand.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            soundEngine.play('click');
+                                            setInspectOpponentId(opp.id);
+                                            setHideInspectModal(false);
+                                        }}
+                                        className="mt-1 rounded-lg bg-sky-400/20 px-2 py-0.5 text-[10px] font-bold text-sky-100 hover:bg-sky-400/35"
+                                    >
+                                        查看公開的 {opp.hand.length} 張手牌
+                                    </button>
+                                )}
+                            </section>
+                        ))}
+                    </div>
+
+                    {/* 中央星空牌庫與回合提示舞台 */}
+                    <section className="glass-panel flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-purple-100">
+                            <div className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/30 px-2.5 py-1.5">
+                                <Layers className="h-4 w-4 text-amber-200" />
+                                牌庫 {state.deckCount}
+                            </div>
+                            <div className="inline-flex items-center gap-1.5 rounded-xl bg-pink-500/25 px-2.5 py-1.5">
+                                🍼 托兒所 {state.nurseryCount}
+                            </div>
+                            <button
+                                type="button"
+                                disabled={state.discardCount === 0}
+                                onClick={() => {
+                                    soundEngine.play('click');
+                                    setShowDiscardModal(true);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-purple-900/45 px-2.5 py-1.5 hover:bg-purple-800/55 disabled:opacity-60"
+                            >
+                                棄牌堆 {state.discardCount}
+                                {state.topDiscard && (
+                                    <span className="max-w-[90px] truncate text-pink-200">
+                                        （{getCardDef(state.topDiscard.cardId).name}）
+                                    </span>
+                                )}
+                            </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            {turnSecLeft !== null && (
+                                <div
+                                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-cute text-xs font-black ${turnSecLeft <= 10
+                                            ? 'animate-pulse bg-rose-500/80 text-white'
+                                            : 'bg-white/15 text-amber-200'
+                                        }`}
+                                >
+                                    <Clock className="h-3.5 w-3.5" />
+                                    {turnSecLeft}s
+                                </div>
+                            )}
+
+                            <div
+                                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-cute text-xs font-black ${isMyTurn
+                                        ? 'bg-gradient-to-r from-pink-400 to-amber-300 text-purple-950 shadow'
+                                        : 'bg-white/15 text-purple-100'
+                                    }`}
+                            >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                {waitingForOtherChoice
+                                    ? `等待 ${waitingActorName} 做出選擇…`
+                                    : isMyTurn
+                                        ? state.playsUsed > 0
+                                            ? `雙倍跳繩：可再出 ${state.playsRemaining} 張牌`
+                                            : '輪到你！請選 1 張牌打出，或改為多抽 1 張'
+                                        : `等待 ${currentActor?.name || '玩家'} 行動中…`}
+                            </div>
+                        </div>
+                    </section>
+
+                    {/* 自己的馬廄 */}
+                    <section
+                        className={`glass-panel rounded-2xl p-3 transition ${isMyTurn ? 'ring-2 ring-pink-300/80' : ''
+                            }`}
+                    >
+                        {renderPlayerHeader(me)}
+                        {renderZonePills(me)}
+                        <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                            {me.stable.length === 0 ? (
+                                <div className="py-5 text-xs text-purple-200/70">你的馬廄目前空蕩蕩的</div>
+                            ) : (
+                                me.stable.map((c) => {
+                                    const def = getCardDef(c.cardId);
+                                    return (
+                                        <CardView
+                                            key={c.uid}
+                                            card={def}
+                                            size="sm"
+                                            onClick={() => {
+                                                soundEngine.play('click');
+                                                setZoomCard(def);
+                                            }}
+                                        />
+                                    );
+                                })
+                            )}
+                        </div>
+                    </section>
+
+                    {/* 自己的手牌與排序／行動按鈕 */}
+                    <section className="glass-panel rounded-3xl p-3">                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-cute text-xs font-bold text-pink-100 sm:text-sm">
+                                    我的手牌（{me.handCount} 張・可拖曳排序）
+                                </span>
+                                {orderedHand.length >= 2 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            soundEngine.play('click');
+                                            setReorderMode((v) => !v);
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition ${reorderMode
+                                                ? 'border-amber-200 bg-amber-300 text-purple-950 shadow'
+                                                : 'border-white/20 bg-white/10 text-purple-100 hover:bg-white/20'
+                                            }`}
+                                    >
+                                        <ArrowUpDown className="h-3 w-3" />
+                                        {reorderMode ? '完成排序' : '整理順序'}
+                                    </button>
+                                )}
+                                {reorderMode && orderedHand.length >= 2 && (
+                                    <button
+                                        type="button"
+                                        onClick={sortHandByType}
+                                        className="rounded-xl border border-pink-200/40 bg-pink-400/25 px-2.5 py-1 text-[11px] font-bold text-pink-100 hover:bg-pink-400/40"
+                                    >
+                                        依類別排序
+                                    </button>
+                                )}
+                            </div>
+
+                            {isMyTurn && (
+                                <div className="flex gap-2">
+                                    {state.playsUsed === 0 ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                soundEngine.play('draw');
+                                                sendMessage({ type: 'action_draw' });
+                                            }}
+                                            className="rounded-xl border border-amber-200/50 bg-amber-300/20 px-3 py-1.5 font-cute text-xs font-black text-amber-100 transition hover:bg-amber-300/35 active:scale-95"
+                                        >
+                                            改為抽 1 張牌
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                soundEngine.play('click');
+                                                sendMessage({ type: 'action_pass' });
+                                            }}
+                                            className="rounded-xl border border-pink-200/40 bg-white/15 px-3 py-1.5 font-cute text-xs font-bold text-pink-100 hover:bg-white/25"
+                                        >
+                                            結束出牌階段
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="flex gap-2.5 overflow-x-auto pb-1.5 pt-1">
+                            {orderedHand.length === 0 ? (
+                                <p className="py-6 text-xs text-purple-200/70">目前沒有手牌</p>
+                            ) : (
+                                orderedHand.map((inst, idx) => {
+                                    const def = getCardDef(inst.cardId);
+                                    return (
+                                        <div
+                                            key={inst.uid}
+                                            draggable
+                                            onDragStart={() => setDraggingUid(inst.uid)}
+                                            onDragOver={(e) => e.preventDefault()}
+                                            onDrop={(e) => {
+                                                e.preventDefault();
+                                                if (draggingUid) {
+                                                    reorderHandByDrop(draggingUid, inst.uid);
+                                                }
+                                                setDraggingUid(null);
+                                            }}
+                                            onDragEnd={() => setDraggingUid(null)}
+                                            className={`flex shrink-0 flex-col items-center gap-1.5 transition ${draggingUid === inst.uid ? 'opacity-50' : ''
+                                                }`}
+                                        >
+                                            <CardView
+                                                card={def}
+                                                size="md"
+                                                selected={selectedHandCard?.uid === inst.uid}
+                                                onClick={() => openHandCard(inst)}
+                                            />
+                                            {reorderMode && (
+                                                <div className="flex w-full items-center justify-between gap-1 px-1">
+                                                    <button
+                                                        type="button"
+                                                        disabled={idx === 0}
+                                                        onClick={() => moveHandCard(inst.uid, -1)}
+                                                        aria-label="往左移"
+                                                        className="flex flex-1 items-center justify-center rounded-lg border border-white/20 bg-white/15 py-1 text-white hover:bg-white/30 disabled:opacity-30"
+                                                    >
+                                                        <ArrowLeft className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={idx === orderedHand.length - 1}
+                                                        onClick={() => moveHandCard(inst.uid, 1)}
+                                                        aria-label="往右移"
+                                                        className="flex flex-1 items-center justify-center rounded-lg border border-white/20 bg-white/15 py-1 text-white hover:bg-white/30 disabled:opacity-30"
+                                                    >
+                                                        <ArrowRight className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    </section>
+                </main>
+            </div>
+
+            {/* 手牌放大確認打出彈窗（含顯示／隱藏看桌面） */}
+            {selectedHandCard &&
+                selectedDef &&
+                (hidePlayModal ? (
+                    <div className="fixed top-14 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-pink-300/60 bg-purple-950/92 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+                        <span className="max-w-[160px] truncate text-xs font-bold text-pink-100">
+                            已選「{selectedDef.name}」
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                soundEngine.play('click');
+                                setHidePlayModal(false);
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gradient-to-r from-pink-400 to-amber-300 px-3 py-1 font-cute text-xs font-black text-purple-950"
+                        >
+                            <Eye className="h-3.5 w-3.5" />
+                            回到出牌
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSelectedHandCard(null);
+                                setHidePlayModal(false);
+                            }}
+                            className="rounded-full bg-white/15 p-1 text-purple-100 hover:bg-white/25"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                ) : (
+                    <div
+                        onClick={() => {
+                            setSelectedHandCard(null);
+                            setHidePlayModal(false);
+                        }}
+                        className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="glass-panel relative flex w-full max-w-sm flex-col items-center rounded-3xl p-5 pt-11"
+                        >
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    soundEngine.play('click');
+                                    setHidePlayModal(true);
+                                }}
+                                className="absolute top-3.5 right-3.5 inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-1 text-[11px] font-bold text-purple-100 hover:bg-white/25"
+                            >
+                                <EyeOff className="h-3.5 w-3.5" />
+                                看桌面
+                            </button>
+
+                            <CardView card={selectedDef} size="lg" />
+
+                            {needsTargetChoice && (
+                                <div className="mt-4 w-full">
+                                    <p className="mb-1.5 text-center text-xs font-bold text-pink-100">
+                                        選擇要放置的目標馬廄：
+                                    </p>
+                                    <div className="flex flex-wrap justify-center gap-1.5">
+                                        {state.players.map((p) => {
+                                            const active = targetPlayerId === p.id;
+                                            return (
+                                                <button
+                                                    key={p.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        soundEngine.play('click');
+                                                        setTargetPlayerId(p.id);
+                                                    }}
+                                                    className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${active
+                                                            ? 'bg-gradient-to-r from-pink-400 to-fuchsia-400 text-white shadow'
+                                                            : 'bg-white/15 text-purple-100 hover:bg-white/25'
+                                                        }`}
+                                                >
+                                                    {p.id === myPlayerId ? '自己' : p.name}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="mt-4 flex w-full gap-2">
+                                {selectedDef.type === 'instant' ? (
+                                    <div className="w-full rounded-2xl bg-white/10 py-2.5 text-center text-xs font-bold text-rose-200">
+                                        即時卡僅能在他人出牌的倒數視窗中使用
+                                    </div>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={handleConfirmPlay}
+                                        className="flex-1 rounded-2xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-amber-300 py-3 font-cute text-base font-black text-purple-950 shadow-lg transition hover:brightness-105 active:scale-95"
+                                    >
+                                        打出這張牌！
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedHandCard(null);
+                                        setHidePlayModal(false);
+                                    }}
+                                    className="rounded-2xl border border-white/25 bg-white/10 px-4 py-3 text-sm font-bold text-purple-100 hover:bg-white/20"
+                                >
+                                    取消
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                ))}
+
+            {/* 查看對手完整馬廄（含顯示／隱藏看桌面） */}
+            {inspectedOpponent &&
+                (hideInspectModal ? (
+                    <div className="fixed top-14 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-300/60 bg-purple-950/92 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+                        <span className="text-xs font-bold text-purple-100">
+                            {inspectedOpponent.name} 的馬廄
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                soundEngine.play('click');
+                                setHideInspectModal(false);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-indigo-400 px-3 py-1 font-cute text-xs font-black text-white"
+                        >
+                            <Eye className="h-3.5 w-3.5" />
+                            顯示
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setInspectOpponentId(null);
+                                setHideInspectModal(false);
+                            }}
+                            className="rounded-full bg-white/15 p-1 text-purple-100 hover:bg-white/25"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                ) : (
+                    <div
+                        onClick={() => {
+                            setInspectOpponentId(null);
+                            setHideInspectModal(false);
+                        }}
+                        className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="glass-panel flex max-h-[85vh] w-full max-w-xl flex-col rounded-3xl p-5"
+                        >
+                            <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/15 pb-2.5">
+                                <div className="min-w-0 flex-1">{renderPlayerHeader(inspectedOpponent)}</div>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        soundEngine.play('click');
+                                        setHideInspectModal(true);
+                                    }}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-1 text-[11px] font-bold text-purple-100 hover:bg-white/25"
+                                >
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                    看桌面
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setInspectOpponentId(null);
+                                        setHideInspectModal(false);
+                                    }}
+                                    className="rounded-full bg-white/15 p-1.5 text-white hover:bg-white/25"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+
+                            <div className="space-y-4 overflow-y-auto py-1">
+                                <div>
+                                    <p className="mb-2 font-cute text-xs font-bold text-pink-200">
+                                        馬廄獨角獸（{inspectedOpponent.stable.length}）
+                                    </p>
+                                    <div className="flex flex-wrap gap-2">
+                                        {inspectedOpponent.stable.map((c) => {
+                                            const def = getCardDef(c.cardId);
+                                            return (
+                                                <CardView
+                                                    key={c.uid}
+                                                    card={def}
+                                                    size="sm"
+                                                    onClick={() => setZoomCard(def)}
+                                                />
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                {(inspectedOpponent.upgrades.length > 0 ||
+                                    inspectedOpponent.downgrades.length > 0) && (
+                                        <div>
+                                            <p className="mb-2 font-cute text-xs font-bold text-amber-200">升級與降級卡</p>
+                                            <div className="flex flex-wrap gap-2">
+                                                {[...inspectedOpponent.upgrades, ...inspectedOpponent.downgrades].map((c) => {
+                                                    const def = getCardDef(c.cardId);
+                                                    return (
+                                                        <CardView
+                                                            key={c.uid}
+                                                            card={def}
+                                                            size="sm"
+                                                            onClick={() => setZoomCard(def)}
+                                                        />
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                {inspectedOpponent.handRevealed && inspectedOpponent.hand && (
+                                    <div>
+                                        <p className="mb-2 font-cute text-xs font-bold text-sky-200">
+                                            保母攝影機・公開手牌（{inspectedOpponent.hand.length}）
+                                        </p>
+                                        <div className="flex flex-wrap gap-2">
+                                            {inspectedOpponent.hand.map((c) => {
+                                                const def = getCardDef(c.cardId);
+                                                return (
+                                                    <CardView
+                                                        key={c.uid}
+                                                        card={def}
+                                                        size="sm"
+                                                        onClick={() => setZoomCard(def)}
+                                                    />
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                ))}
+
+            {/* 純檢視卡片放大彈窗 */}
+            {zoomCard && (
+                <div
+                    onClick={() => setZoomCard(null)}
+                    className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/70 p-6 backdrop-blur-sm"
+                >
+                    <div onClick={(e) => e.stopPropagation()} className="relative">
+                        <CardView card={zoomCard} size="lg" />
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setZoomCard(null)}
+                        className="mt-3 rounded-full border border-white/25 bg-white/15 px-4 py-1.5 text-xs font-bold text-purple-100 hover:bg-white/25"
+                    >
+                        關閉預覽
+                    </button>
+                </div>
+            )}
+
+            {/* 手機日誌抽屜 */}
+            {showLogDrawer && (
+                <ActionLog logs={state.logs} mode="drawer" onClose={() => setShowLogDrawer(false)} />
+            )}
+
+            {/* 棄牌堆瀏覽彈窗 */}
+            {showDiscardModal && !zoomCard && (() => {
+                const reversedDiscard = [...state.discard].reverse();
+                const matchesFilter = (
+                    cardId: string,
+                    filter: 'all' | 'unicorn' | 'magic' | 'instant' | 'modifier'
+                ) => {
+                    if (filter === 'all') return true;
+                    const t = getCardDef(cardId).type;
+                    if (filter === 'unicorn') return t === 'baby' || t === 'basic' || t === 'magical';
+                    if (filter === 'magic') return t === 'magic';
+                    if (filter === 'instant') return t === 'instant';
+                    return t === 'upgrade' || t === 'downgrade';
+                };
+
+                const filterTabs: Array<{
+                    key: 'all' | 'unicorn' | 'magic' | 'instant' | 'modifier';
+                    label: string;
+                }> = [
+                        { key: 'all', label: '全部' },
+                        { key: 'unicorn', label: '獨角獸' },
+                        { key: 'magic', label: '魔法' },
+                        { key: 'instant', label: '即時卡' },
+                        { key: 'modifier', label: '升級／降級' },
+                    ];
+
+                const filteredCards = reversedDiscard.filter((inst) =>
+                    matchesFilter(inst.cardId, discardFilter)
+                );
+
+                const closeDiscardModal = () => {
+                    setShowDiscardModal(false);
+                    setDiscardFilter('all');
+                };
+
+                return (
+                    <div
+                        onClick={closeDiscardModal}
+                        className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm"
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="glass-panel flex max-h-[82vh] w-full max-w-3xl flex-col rounded-3xl p-4"
+                        >
+                            <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-white/15 pb-2.5">
+                                <div>
+                                    <h3 className="font-cute text-base font-black text-pink-100">
+                                        棄牌堆（共 {state.discardCount} 張）
+                                    </h3>
+                                    <p className="text-[11px] text-purple-200/75">
+                                        最新棄掉的牌在最前面，點擊任意卡片可放大查看效果
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        soundEngine.play('click');
+                                        closeDiscardModal();
+                                    }}
+                                    className="shrink-0 rounded-full border border-white/25 bg-white/15 px-3.5 py-1 text-xs font-bold text-white hover:bg-white/25"
+                                >
+                                    關閉
+                                </button>
+                            </div>
+
+                            {/* 分類篩選列 */}
+                            <div className="mb-3 flex flex-wrap gap-1.5">
+                                {filterTabs.map((tab) => {
+                                    const count =
+                                        tab.key === 'all'
+                                            ? reversedDiscard.length
+                                            : reversedDiscard.filter((inst) =>
+                                                matchesFilter(inst.cardId, tab.key)
+                                            ).length;
+                                    const active = discardFilter === tab.key;
+                                    return (
+                                        <button
+                                            key={tab.key}
+                                            type="button"
+                                            onClick={() => {
+                                                soundEngine.play('click');
+                                                setDiscardFilter(tab.key);
+                                            }}
+                                            className={`rounded-full border px-3 py-1 text-xs font-bold transition ${active
+                                                    ? 'border-amber-200 bg-gradient-to-r from-pink-400 to-amber-300 text-purple-950 shadow'
+                                                    : 'border-white/20 bg-white/10 text-purple-100 hover:bg-white/20'
+                                                }`}
+                                        >
+                                            {tab.label}（{count}）
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            <div className="flex-1 overflow-y-auto pr-1">
+                                {filteredCards.length === 0 ? (
+                                    <p className="py-10 text-center text-xs text-purple-200/60">
+                                        {state.discard.length === 0
+                                            ? '棄牌堆目前是空的'
+                                            : '此分類目前沒有棄牌'}
+                                    </p>
+                                ) : (
+                                    <div className="flex flex-wrap justify-center gap-2.5 pb-2 pt-1.5">
+                                        {filteredCards.map((inst) => {
+                                            const def = getCardDef(inst.cardId);
+                                            const isLatest = state.topDiscard?.uid === inst.uid;
+                                            return (
+                                                <div key={inst.uid} className="relative">
+                                                    {isLatest && (
+                                                        <span className="pointer-events-none absolute -top-1.5 -right-1.5 z-10 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-black text-purple-950 shadow">
+                                                            最新
+                                                        </span>
+                                                    )}
+                                                    <CardView
+                                                        card={def}
+                                                        size="sm"
+                                                        onClick={() => {
+                                                            soundEngine.play('click');
+                                                            setZoomCard(def);
+                                                        }}
+                                                    />
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {/* 30 秒嘶鳴倒數彈窗 */}
+            <NeighOverlay
+                state={state}
+                myPlayerId={myPlayerId}
+                onNeighPlay={(cardUid) => sendMessage({ type: 'neigh_play', cardUid })}
+                onNeighPass={() => sendMessage({ type: 'neigh_pass' })}
+            />
+
+            {/* 互動目標選擇彈窗 */}
+            <ChoiceOverlay
+                state={state}
+                myPlayerId={myPlayerId}
+                orderedHand={orderedHand}
+                onSubmitChoice={(choiceId, skipped, value) =>
+                    sendMessage({ type: 'submit_choice', choiceId, skipped, value })
+                }
+            />
+
+            {/* 勝利結算畫面（含顯示／隱藏看最終桌面） */}
+            {state.phase === 'finished' &&
+                winner &&
+                (hideWinnerModal ? (
+                    <div className="fixed top-14 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-300/70 bg-purple-950/92 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+                        <span className="text-xs font-bold text-amber-200">👑 冠軍：{winner.name}</span>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                soundEngine.play('click');
+                                setHideWinnerModal(false);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-pink-400 to-amber-300 px-3 py-1 font-cute text-xs font-black text-purple-950"
+                        >
+                            <Eye className="h-3.5 w-3.5" />
+                            顯示結算
+                        </button>
+                    </div>
+                ) : (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-purple-950/80 p-4 backdrop-blur-md">
+                        <div className="glass-panel relative flex w-full max-w-md flex-col items-center rounded-3xl p-6 text-center">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    soundEngine.play('click');
+                                    setHideWinnerModal(true);
+                                }}
+                                className="absolute top-4 right-4 inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-1 text-[11px] font-bold text-purple-100 hover:bg-white/25"
+                            >
+                                <EyeOff className="h-3.5 w-3.5" />
+                                看桌面
+                            </button>
+
+                            <Crown className="mb-2 h-12 w-12 text-amber-300 drop-shadow" />
+                            <p className="text-xs font-bold tracking-widest text-pink-200">星空馬廄冠軍</p>
+                            <h2 className="mt-1 font-cute text-3xl font-black text-white">{winner.name}</h2>
+                            <p className="mt-1 text-sm text-amber-200">
+                                成功集滿 {winner.effectiveUnicorns} 隻獨角獸！
+                            </p>
+
+                            <div className="mt-4 w-full space-y-1.5 rounded-2xl bg-white/10 p-3 text-left text-xs">
+                                {[...state.players]
+                                    .sort((a, b) => b.effectiveUnicorns - a.effectiveUnicorns)
+                                    .map((p, idx) => (
+                                        <div key={p.id} className="flex items-center justify-between px-1 py-1">
+                                            <span className="font-bold text-white">
+                                                {idx + 1}. {p.name}
+                                            </span>
+                                            <span className="text-pink-200">
+                                                {p.isPanda ? '熊貓化（0）' : `${p.effectiveUnicorns} 隻`}
+                                            </span>
+                                        </div>
+                                    ))}
+                            </div>
+
+                            <div className="mt-5 flex w-full gap-2">
+                                {amIHost ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            soundEngine.play('unicorn');
+                                            onRestart();
+                                        }}
+                                        className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-amber-300 py-3 font-cute text-sm font-black text-purple-950 shadow-lg hover:brightness-105"
+                                    >
+                                        <RotateCcw className="h-4 w-4" />
+                                        再來一局
+                                    </button>
+                                ) : (
+                                    <div className="flex-1 rounded-2xl bg-white/10 py-3 text-xs font-bold text-purple-100">
+                                        等待房主決定是否重開…
+                                    </div>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={onLeave}
+                                    className="rounded-2xl border border-white/25 bg-white/10 px-4 py-3 text-sm font-bold text-purple-100 hover:bg-white/20"
+                                >
+                                    返回大廳
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                ))}
+        </div>
+    );
+}

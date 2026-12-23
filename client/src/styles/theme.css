@@ -1,0 +1,81 @@
+@import "tailwindcss";
+@source "../../../shared";
+
+:root {
+    --font-display: "Zen Maru Gothic", "Noto Sans TC", sans-serif;
+    --font-body: "Noto Sans TC", sans-serif;
+}
+
+html,
+body,
+#root {
+    height: 100%;
+    margin: 0;
+    font-family: var(--font-body);
+    color: #fdf7ff;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+}
+
+.font-cute {
+    font-family: var(--font-display);
+}
+
+.starry-bg {
+    background:
+        radial-gradient(circle at 18% 20%, rgba(244, 114, 182, 0.34), transparent 42%),
+        radial-gradient(circle at 82% 18%, rgba(129, 140, 248, 0.36), transparent 46%),
+        radial-gradient(circle at 50% 88%, rgba(251, 191, 36, 0.22), transparent 50%),
+        linear-gradient(155deg, #21153b 0%, #37205f 48%, #542d79 100%);
+}
+
+.glass-panel {
+    background: rgba(255, 248, 255, 0.12);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1.5px solid rgba(255, 232, 255, 0.26);
+    box-shadow:
+        0 12px 32px rgba(20, 8, 44, 0.32),
+        inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.card-surface {
+    background: linear-gradient(165deg, #fffdff 0%, #fdf2ff 60%, #f5ebff 100%);
+    box-shadow:
+        0 8px 20px rgba(32, 14, 62, 0.35),
+        0 0 0 1px rgba(255, 255, 255, 0.8) inset;
+}
+
+@keyframes twinkle {
+
+    0%,
+    100% {
+        opacity: 0.35;
+        transform: scale(0.85);
+    }
+
+    50% {
+        opacity: 1;
+        transform: scale(1.18);
+    }
+}
+
+.animate-twinkle {
+    animation: twinkle 3.2s ease-in-out infinite;
+}
+
+@keyframes floatSlow {
+
+    0%,
+    100% {
+        transform: translateY(0px);
+    }
+
+    50% {
+        transform: translateY(-6px);
+    }
+}
+
+.animate-float {
+    animation: floatSlow 4.2s ease-in-out infinite;
+}
