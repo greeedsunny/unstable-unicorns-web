@@ -86,7 +86,7 @@ export function GameBoard({
     const [draggingUid, setDraggingUid] = useState<string | null>(null);
 
     const handListRef = useRef<HTMLDivElement | null>(null);
-    const handItemRefs = useRef > (new Map());
+    const handItemRefs = useRef(new Map<string, HTMLDivElement>());
     const handOrderRef = useRef<string[]>([]);
     const suppressClickUntilRef = useRef(0);
     const lastTouchAtRef = useRef(0);
