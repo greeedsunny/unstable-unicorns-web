@@ -28,25 +28,26 @@ export function ActionLog({ logs, mode, onClose }: ActionLogProps) {
 
     const content = (
         <>
-            <div className="mb-2.5 flex items-center justify-between border-b border-white/15 pb-2">
-                <div className="flex items-center gap-2 font-cute text-sm font-bold text-pink-100">
-                    <ScrollText className="h-4 w-4 text-amber-300" />
+            <div className="mb-2 flex items-center justify-between border-b border-white/15 pb-1.5">
+                <div className="flex items-center gap-1.5 font-cute text-xs font-bold text-pink-100 sm:text-sm">
+                    <ScrollText className="h-3.5 w-3.5 text-amber-300" />
                     魔法戰況日誌
                 </div>
                 {mode === 'drawer' && onClose && (
                     <button
                         type="button"
                         onClick={onClose}
-                        className="rounded-full bg-white/15 p-1 text-white hover:bg-white/25"
+                        aria-label="關閉日誌"
+                        className="rounded-full bg-white/15 p-1 text-white transition hover:bg-white/25"
                     >
-                        <X className="h-4 w-4" />
+                        <X className="h-3.5 w-3.5" />
                     </button>
                 )}
             </div>
 
             <div
                 ref={listRef}
-                className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs leading-relaxed"
+                className="flex-1 space-y-1 overflow-y-auto pr-1 text-[11px] leading-relaxed sm:text-xs"
             >
                 {logs.length === 0 ? (
                     <p className="py-4 text-center text-purple-200/60">尚無紀錄</p>
@@ -54,7 +55,7 @@ export function ActionLog({ logs, mode, onClose }: ActionLogProps) {
                     logs.map((entry) => (
                         <div
                             key={entry.id}
-                            className={`rounded-xl border px-2.5 py-1.5 ${TONE_CLASSES[entry.tone || 'info']}`}
+                            className={`rounded-xl border px-2 py-1 ${TONE_CLASSES[entry.tone || 'info']}`}
                         >
                             {entry.text}
                         </div>
@@ -72,17 +73,10 @@ export function ActionLog({ logs, mode, onClose }: ActionLogProps) {
         );
     }
 
+    // 固定在右上角一小角，不遮罩也不模糊後方牌桌
     return (
-        <div
-            onClick={onClose}
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm lg:items-stretch lg:justify-end"
-        >
-            <div
-                onClick={(e) => e.stopPropagation()}
-                className="glass-panel flex h-[65vh] w-full max-w-md flex-col rounded-3xl p-4 lg:h-full lg:max-w-sm"
-            >
-                {content}
-            </div>
-        </div>
+        <aside className="fixed top-14 right-2 z-30 flex max-h-[38vh] w-[min(78vw,270px)] flex-col rounded-2xl border border-pink-200/35 bg-purple-950/92 p-2.5 shadow-2xl sm:top-16 sm:right-4 sm:max-h-[46vh] sm:w-72 sm:p-3">
+            {content}
+        </aside>
     );
 }

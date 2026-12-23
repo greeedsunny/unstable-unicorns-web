@@ -148,6 +148,17 @@ export interface ClientPlayerView {
     isPanda: boolean;
 }
 
+export interface RecentPlayInfo {
+    id: number;
+    playerId: string;
+    cardId: string;
+    targetPlayerId?: string;
+    status: 'pending' | 'resolved' | 'neighed';
+    neighByPlayerId?: string;
+    neighCount: number;
+    updatedAt: number;
+}
+
 export interface ClientGameView {
     roomCode: string;
     phase: GamePhase;
@@ -163,6 +174,7 @@ export interface ClientGameView {
     nurseryCount: number;
     players: ClientPlayerView[];
     neighStack: NeighStackEntry[];
+    recentPlay: RecentPlayInfo | null;
     neighWindowExpiresAt: number | null;
     neighPassedPlayerIds: string[];
     canCurrentUserNeigh: boolean;

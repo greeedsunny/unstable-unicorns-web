@@ -16,6 +16,7 @@ import type {
     PlayerGameState,
     PlayerSlot,
     RoomSettings,
+    RecentPlayInfo,
 } from '../../shared/types';
 import {
     canCardBeNeighed,
@@ -78,6 +79,7 @@ export interface ServerGameState {
     neighStack: NeighStackEntry[];
     neighWindowExpiresAt: number | null;
     neighPassedPlayerIds: string[];
+    recentPlay: RecentPlayInfo | null;
     pendingChoice: PendingChoice | null;
     taskQueue: EngineTask[];
     turnExpiresAt: number | null;
@@ -310,6 +312,7 @@ export function createInitialGameState(
         neighStack: [],
         neighWindowExpiresAt: null,
         neighPassedPlayerIds: [],
+        recentPlay: null,
         pendingChoice: null,
         taskQueue: [],
         turnExpiresAt: null,
@@ -856,6 +859,15 @@ export function handleActionPlay(
     current.hand.splice(cardIdx, 1);
     state.neighStack = [{ playerId, card, targetPlayerId: resolvedTarget }];
     state.neighPassedPlayerIds = [];
+    state.recentPlay = {
+        id: ++state.seq,
+        playerId,
+        cardId: card.cardId,
+        targetPlayerId: resolvedTarget,
+        status: 'pending',
+        neighCount: 0,
+        updatedAt: Date.now(),
+    };
     state.phase = 'neigh_window';
     state.turnExpiresAt = null;
 
@@ -912,6 +924,15 @@ export function handleNeighPlay(
     player.hand.splice(idx, 1);
     state.neighStack.push({ playerId, card: inst });
     state.neighPassedPlayerIds = [];
+    if (state.recentPlay) {
+        state.recentPlay = {
+            ...state.recentPlay,
+            status: 'pending',
+            neighByPlayerId: playerId,
+            neighCount: state.neighStack.length - 1,
+            updatedAt: Date.now(),
+        };
+    }
 
     const isSuper = def.id === 'instant_super_neigh';
     const anyoneCanCounter =
@@ -979,6 +1000,19 @@ export function resolveNeighStack(state: ServerGameState): void {
     // 所有使用過的嘶鳴卡皆進棄牌堆
     for (const nc of neighCards) {
         state.discard.push(nc);
+    }
+    const lastNeigh =
+        state.neighStack.length > 1
+            ? state.neighStack[state.neighStack.length - 1]
+            : null;
+    if (state.recentPlay) {
+        state.recentPlay = {
+            ...state.recentPlay,
+            status: willResolve ? 'resolved' : 'neighed',
+            neighByPlayerId: lastNeigh?.playerId ?? state.recentPlay.neighByPlayerId,
+            neighCount: neighCards.length,
+            updatedAt: Date.now(),
+        };
     }
     state.neighStack = [];
     state.neighWindowExpiresAt = null;
@@ -2241,6 +2275,7 @@ export function handleSubmitChoice(
                     kind: 'select_player',
                     playerId: actor.id,
                     handler: 'retarget_pick_player',
+                    includeSelf: true,
                     excludePlayerId: loc.owner.id,
                     prompt: `將「${getCardDef(loc.card.cardId).name}」移動給哪位玩家？`,
                     meta: { cardUid: loc.card.uid, ownerId: loc.owner.id, zone: loc.zone },
@@ -2384,6 +2419,7 @@ export function buildClientView(state: ServerGameState, viewerId: string): Clien
             downgrades: p.downgrades,
             effectiveUnicorns: getEffectiveUnicornCount(p),
             isPanda: isPandaAffected(p),
+            recentPlay: state.recentPlay,
         };
     });
 
@@ -2402,6 +2438,7 @@ export function buildClientView(state: ServerGameState, viewerId: string): Clien
         nurseryCount: state.nursery.length,
         players,
         neighStack: state.neighStack,
+        recentPlay: state.recentPlay,
         neighWindowExpiresAt: state.neighWindowExpiresAt,
         neighPassedPlayerIds: state.neighPassedPlayerIds,
         canCurrentUserNeigh: canNeighNow,

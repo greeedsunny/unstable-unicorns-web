@@ -31,6 +31,7 @@ import { ActionLog } from './ActionLog';
 import { CardView } from './CardView';
 import { ChoiceOverlay } from './ChoiceOverlay';
 import { NeighOverlay } from './NeighOverlay';
+import { ActivePlayCard } from './ActivePlayCard';
 
 interface GameBoardProps {
     state: ClientGameView;
@@ -225,10 +226,10 @@ export function GameBoard({
         const isTurn = state.currentPlayerId === player.id && state.phase !== 'finished';
         return (
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                     <div
                         className={`flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-purple-950 shadow ${AVATAR_BG[player.avatarColor]
-                            } ${compact ? 'h-7 w-7' : 'h-8 w-8'}`}
+                            } ${compact ? 'h-7 w-7' : 'h-8 w-8'} ${isTurn ? 'ring-2 ring-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.8)]' : ''}`}
                     >
                         {player.isAI ? (
                             <Bot className="h-4 w-4" />
@@ -244,7 +245,11 @@ export function GameBoard({
                                 {player.name}
                             </span>
                             {isTurn && (
-                                <span className="rounded-full bg-amber-300 px-1.5 py-0.5 text-[9px] font-black text-purple-950">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-300 px-1.5 py-0.5 text-[9px] font-black text-purple-950 shadow-[0_0_10px_rgba(251,191,36,0.9)]">
+                                    <span className="relative flex h-1.5 w-1.5">
+                                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-500 opacity-80" />
+                                        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-600" />
+                                    </span>
                                     回合中
                                 </span>
                             )}
@@ -292,45 +297,44 @@ export function GameBoard({
         );
     };
 
-    const renderZonePills = (player: ClientPlayerView) => {
+    const renderModifierCards = (player: ClientPlayerView, size: 'xs' | 'sm') => {
         if (player.upgrades.length === 0 && player.downgrades.length === 0) return null;
         return (
-            <div className="mt-1.5 flex flex-wrap gap-1">
+            <>
+                {player.stable.length > 0 && (
+                    <div className="my-1 w-px shrink-0 bg-white/20" aria-hidden="true" />
+                )}
                 {player.upgrades.map((c) => {
                     const def = getCardDef(c.cardId);
                     return (
-                        <button
+                        <CardView
                             key={c.uid}
-                            type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
+                            card={def}
+                            size={size}
+                            badgeText="★ 升級"
+                            onClick={() => {
                                 soundEngine.play('click');
                                 setZoomCard(def);
                             }}
-                            className="rounded-full border border-amber-300/60 bg-amber-400/25 px-2 py-0.5 text-[10px] font-bold text-amber-100 hover:bg-amber-400/40"
-                        >
-                            ★ {def.name}
-                        </button>
+                        />
                     );
                 })}
                 {player.downgrades.map((c) => {
                     const def = getCardDef(c.cardId);
                     return (
-                        <button
+                        <CardView
                             key={c.uid}
-                            type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
+                            card={def}
+                            size={size}
+                            badgeText="⚡ 降級"
+                            onClick={() => {
                                 soundEngine.play('click');
                                 setZoomCard(def);
                             }}
-                            className="rounded-full border border-violet-300/60 bg-violet-600/45 px-2 py-0.5 text-[10px] font-bold text-violet-100 hover:bg-violet-600/65"
-                        >
-                            ⚡ {def.name}
-                        </button>
+                        />
                     );
                 })}
-            </div>
+            </>
         );
     };
 
@@ -343,19 +347,21 @@ export function GameBoard({
         ? state.players.find((p) => p.id === state.pendingChoice!.playerId)?.name
         : null;
 
+    const isMyActiveTurn = state.currentPlayerId === myPlayerId && state.phase !== 'finished';
+
     return (
-        <div className="relative z-10 flex h-full min-h-screen flex-col px-2.5 pt-2.5 pb-3 sm:px-4 sm:pt-3">
+        <div className="relative z-10 flex h-full min-h-screen flex-col px-2 pt-2 pb-16 sm:px-4 sm:pt-3 sm:pb-4">
             {/* 頂部資訊列（右側預留空間給固定音效開關） */}
-            <header className="glass-panel mb-2 flex items-center justify-between gap-2 rounded-2xl px-3 py-2 pr-24 sm:pr-28">
-                <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-                    <span className="font-cute text-sm font-black tracking-widest text-amber-200 sm:text-base">
+            <header className="glass-panel mb-2 flex items-center justify-between gap-1.5 rounded-2xl px-2.5 py-1.5 pr-24 sm:px-3 sm:py-2 sm:pr-28">
+                <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
+                    <span className="font-cute text-xs font-black tracking-wider text-amber-200 sm:text-base sm:tracking-widest">
                         {state.roomCode}
                     </span>
                     <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-purple-100 sm:text-xs">
-                        第 {state.turnNumber} 回合
+                        R{state.turnNumber}
                     </span>
-                    <span className="hidden rounded-full bg-pink-400/25 px-2.5 py-0.5 text-xs font-bold text-pink-100 sm:inline">
-                        我的獨角獸：{me.isPanda ? '熊貓化' : `${me.effectiveUnicorns} / ${WIN_UNICORN_COUNT}`}
+                    <span className="rounded-full bg-pink-400/25 px-2 py-0.5 text-[10px] font-bold text-pink-100 sm:px-2.5 sm:text-xs">
+                        🦄 {me.isPanda ? '熊貓化' : `${me.effectiveUnicorns}/${WIN_UNICORN_COUNT}`}
                     </span>
                 </div>
 
@@ -366,7 +372,10 @@ export function GameBoard({
                             soundEngine.play('click');
                             setShowLogDrawer((v) => !v);
                         }}
-                        className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-pink-100 hover:bg-white/20"
+                        className={`flex items-center gap-1 rounded-xl border px-2 py-1 text-[11px] font-bold transition sm:px-2.5 sm:py-1.5 ${showLogDrawer
+                                ? 'border-amber-300/80 bg-amber-300/25 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                                : 'border-white/20 bg-white/10 text-pink-100 hover:bg-white/20'
+                            }`}
                     >
                         <ScrollText className="h-3.5 w-3.5 text-amber-300" />
                         日誌
@@ -377,7 +386,7 @@ export function GameBoard({
                             soundEngine.play('click');
                             onLeave();
                         }}
-                        className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-purple-100 hover:bg-white/20"
+                        className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-purple-100 hover:bg-white/20 sm:px-2.5 sm:py-1.5"
                     >
                         <LogOut className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">離開</span>
@@ -388,97 +397,91 @@ export function GameBoard({
             {/* 主對戰區 */}
             <div className="flex min-h-0 flex-1 gap-3">
                 <main className="flex min-w-0 flex-1 flex-col gap-2">
-                    {/* 對手區 — 手機精簡卡片列 */}
-                    <div className="flex gap-2 overflow-x-auto pb-1 lg:hidden">
-                        {opponents.map((opp) => (
-                            <div
-                                key={opp.id}
-                                onClick={() => {
-                                    soundEngine.play('click');
-                                    setInspectOpponentId(opp.id);
-                                    setHideInspectModal(false);
-                                }}
-                                className={`glass-panel w-44 shrink-0 cursor-pointer rounded-2xl p-2.5 transition active:scale-95 ${state.currentPlayerId === opp.id ? 'ring-2 ring-amber-300/80' : ''
-                                    }`}
-                            >
-                                {renderPlayerHeader(opp, true)}
-                                {renderZonePills(opp)}
-                                <p className="mt-1 text-[10px] text-purple-200/70">點擊查看馬廄卡片</p>
-                            </div>
-                        ))}
-                    </div>
-
-                    {/* 對手區 — 窄畫面與寬畫面皆直接攤開所有玩家的馬廄卡片 */}
+                    {/* 對手區 — 直向與橫向皆直接攤開馬廄＋升級／降級整張卡圖，不重複顯示 */}
                     <div
                         className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${opponents.length >= 3 ? 'xl:grid-cols-3' : 'lg:grid-cols-2'
                             }`}
                     >
-                        {opponents.map((opp) => (
-                            <section
-                                key={opp.id}
-                                className={`glass-panel rounded-2xl p-2 transition sm:p-2.5 ${state.currentPlayerId === opp.id ? 'ring-2 ring-amber-300/80' : ''
-                                    }`}
-                            >
-                                <div className="flex items-start justify-between gap-2">
-                                    <div className="min-w-0 flex-1">{renderPlayerHeader(opp, true)}</div>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            soundEngine.play('click');
-                                            setInspectOpponentId(opp.id);
-                                            setHideInspectModal(false);
-                                        }}
-                                        className="shrink-0 rounded-lg border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-bold text-purple-100 hover:bg-white/20"
-                                    >
-                                        詳情
-                                    </button>
-                                </div>
-                                {renderZonePills(opp)}
-                                <div className="mt-1.5 flex gap-1.5 overflow-x-auto pb-1">
-                                    {opp.stable.length === 0 ? (
-                                        <span className="py-2 text-xs text-purple-200/60">馬廄目前是空的</span>
-                                    ) : (
-                                        opp.stable.map((c) => {
-                                            const def = getCardDef(c.cardId);
-                                            return (
-                                                <CardView
-                                                    key={c.uid}
-                                                    card={def}
-                                                    size="xs"
-                                                    onClick={() => {
-                                                        soundEngine.play('click');
-                                                        setZoomCard(def);
-                                                    }}
-                                                />
-                                            );
-                                        })
+                        {opponents.map((opp) => {
+                            const isOppTurn =
+                                state.currentPlayerId === opp.id && state.phase !== 'finished';
+                            const hasAnyCards =
+                                opp.stable.length > 0 ||
+                                opp.upgrades.length > 0 ||
+                                opp.downgrades.length > 0;
+                            return (
+                                <section
+                                    key={opp.id}
+                                    className={`glass-panel rounded-2xl border p-2 transition-all duration-300 sm:p-2.5 ${isOppTurn
+                                            ? 'border-amber-200/90 ring-2 ring-amber-300 shadow-[0_0_26px_rgba(251,191,36,0.65),inset_0_0_16px_rgba(251,191,36,0.18)]'
+                                            : 'border-white/15'
+                                        }`}
+                                >
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0 flex-1">{renderPlayerHeader(opp, true)}</div>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                soundEngine.play('click');
+                                                setInspectOpponentId(opp.id);
+                                                setHideInspectModal(false);
+                                            }}
+                                            className="shrink-0 rounded-lg border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-bold text-purple-100 hover:bg-white/20"
+                                        >
+                                            詳情
+                                        </button>
+                                    </div>
+                                    <div className="mt-1.5 flex items-stretch gap-1.5 overflow-x-auto pb-1">
+                                        {!hasAnyCards ? (
+                                            <span className="py-2 text-xs text-purple-200/60">
+                                                馬廄目前是空的
+                                            </span>
+                                        ) : (
+                                            <>
+                                                {opp.stable.map((c) => {
+                                                    const def = getCardDef(c.cardId);
+                                                    return (
+                                                        <CardView
+                                                            key={c.uid}
+                                                            card={def}
+                                                            size="xs"
+                                                            onClick={() => {
+                                                                soundEngine.play('click');
+                                                                setZoomCard(def);
+                                                            }}
+                                                        />
+                                                    );
+                                                })}
+                                                {renderModifierCards(opp, 'xs')}
+                                            </>
+                                        )}
+                                    </div>
+                                    {opp.handRevealed && opp.hand && opp.hand.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                soundEngine.play('click');
+                                                setInspectOpponentId(opp.id);
+                                                setHideInspectModal(false);
+                                            }}
+                                            className="mt-1 rounded-lg bg-sky-400/20 px-2 py-0.5 text-[10px] font-bold text-sky-100 hover:bg-sky-400/35"
+                                        >
+                                            查看公開的 {opp.hand.length} 張手牌
+                                        </button>
                                     )}
-                                </div>
-                                {opp.handRevealed && opp.hand && opp.hand.length > 0 && (
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            soundEngine.play('click');
-                                            setInspectOpponentId(opp.id);
-                                            setHideInspectModal(false);
-                                        }}
-                                        className="mt-1 rounded-lg bg-sky-400/20 px-2 py-0.5 text-[10px] font-bold text-sky-100 hover:bg-sky-400/35"
-                                    >
-                                        查看公開的 {opp.hand.length} 張手牌
-                                    </button>
-                                )}
-                            </section>
-                        ))}
+                                </section>
+                            );
+                        })}
                     </div>
 
-                    {/* 中央星空牌庫與回合提示舞台 */}
-                    <section className="glass-panel flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5">
-                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-purple-100">
-                            <div className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/30 px-2.5 py-1.5">
-                                <Layers className="h-4 w-4 text-amber-200" />
+                    {/* 中央星空牌庫與回合提示舞台（直向自動上下分層對齊） */}
+                    <section className="glass-panel flex flex-col gap-2 rounded-2xl px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-3.5 sm:py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-purple-100 sm:gap-2 sm:text-xs">
+                            <div className="inline-flex items-center gap-1 rounded-xl bg-indigo-500/30 px-2 py-1 sm:gap-1.5 sm:px-2.5 sm:py-1.5">
+                                <Layers className="h-3.5 w-3.5 text-amber-200 sm:h-4 sm:w-4" />
                                 牌庫 {state.deckCount}
                             </div>
-                            <div className="inline-flex items-center gap-1.5 rounded-xl bg-pink-500/25 px-2.5 py-1.5">
+                            <div className="inline-flex items-center gap-1 rounded-xl bg-pink-500/25 px-2 py-1 sm:gap-1.5 sm:px-2.5 sm:py-1.5">
                                 🍼 托兒所 {state.nurseryCount}
                             </div>
                             <button
@@ -488,18 +491,18 @@ export function GameBoard({
                                     soundEngine.play('click');
                                     setShowDiscardModal(true);
                                 }}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-purple-900/45 px-2.5 py-1.5 hover:bg-purple-800/55 disabled:opacity-60"
+                                className="inline-flex items-center gap-1 rounded-xl bg-purple-900/45 px-2 py-1 hover:bg-purple-800/55 disabled:opacity-60 sm:gap-1.5 sm:px-2.5 sm:py-1.5"
                             >
                                 棄牌堆 {state.discardCount}
                                 {state.topDiscard && (
-                                    <span className="max-w-[90px] truncate text-pink-200">
+                                    <span className="max-w-[78px] truncate text-pink-200 sm:max-w-[96px]">
                                         （{getCardDef(state.topDiscard.cardId).name}）
                                     </span>
                                 )}
                             </button>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
                             {turnSecLeft !== null && (
                                 <div
                                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-cute text-xs font-black ${turnSecLeft <= 10
@@ -513,52 +516,62 @@ export function GameBoard({
                             )}
 
                             <div
-                                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-cute text-xs font-black ${isMyTurn
-                                        ? 'bg-gradient-to-r from-pink-400 to-amber-300 text-purple-950 shadow'
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-cute text-[11px] font-black sm:px-3 sm:text-xs ${isMyTurn
+                                        ? 'bg-gradient-to-r from-pink-400 to-amber-300 text-purple-950 shadow-[0_0_14px_rgba(251,191,36,0.5)]'
                                         : 'bg-white/15 text-purple-100'
                                     }`}
                             >
-                                <Sparkles className="h-3.5 w-3.5" />
-                                {waitingForOtherChoice
-                                    ? `等待 ${waitingActorName} 做出選擇…`
-                                    : isMyTurn
-                                        ? state.playsUsed > 0
-                                            ? `雙倍跳繩：可再出 ${state.playsRemaining} 張牌`
-                                            : '輪到你！請選 1 張牌打出，或改為多抽 1 張'
-                                        : `等待 ${currentActor?.name || '玩家'} 行動中…`}
+                                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                                <span>
+                                    {waitingForOtherChoice
+                                        ? `等待 ${waitingActorName} 做出選擇…`
+                                        : isMyTurn
+                                            ? state.playsUsed > 0
+                                                ? `雙倍跳繩：可再出 ${state.playsRemaining} 張牌`
+                                                : '輪到你！請選 1 張牌打出，或改為多抽 1 張'
+                                            : `等待 ${currentActor?.name || '玩家'} 行動中…`}
+                                </span>
                             </div>
                         </div>
                     </section>
 
-                    {/* 自己的馬廄 */}
+                    {/* 自己的馬廄（含升級／降級整張卡圖與回合發光框） */}
                     <section
-                        className={`glass-panel rounded-2xl p-3 transition ${isMyTurn ? 'ring-2 ring-pink-300/80' : ''
+                        className={`glass-panel rounded-2xl border p-2.5 transition-all duration-300 sm:p-3 ${isMyActiveTurn
+                                ? 'border-pink-200/90 ring-2 ring-pink-300 shadow-[0_0_28px_rgba(244,114,182,0.7),inset_0_0_18px_rgba(251,191,36,0.2)]'
+                                : 'border-white/15'
                             }`}
                     >
                         {renderPlayerHeader(me)}
-                        {renderZonePills(me)}
-                        <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
-                            {me.stable.length === 0 ? (
-                                <div className="py-5 text-xs text-purple-200/70">你的馬廄目前空蕩蕩的</div>
+                        <div className="mt-2 flex items-stretch gap-2 overflow-x-auto pb-1">
+                            {me.stable.length === 0 &&
+                                me.upgrades.length === 0 &&
+                                me.downgrades.length === 0 ? (
+                                <div className="py-4 text-xs text-purple-200/70">
+                                    你的馬廄目前空蕩蕩的
+                                </div>
                             ) : (
-                                me.stable.map((c) => {
-                                    const def = getCardDef(c.cardId);
-                                    return (
-                                        <CardView
-                                            key={c.uid}
-                                            card={def}
-                                            size="sm"
-                                            onClick={() => {
-                                                soundEngine.play('click');
-                                                setZoomCard(def);
-                                            }}
-                                        />
-                                    );
-                                })
+                                <>
+                                    {me.stable.map((c) => {
+                                        const def = getCardDef(c.cardId);
+                                        return (
+                                            <CardView
+                                                key={c.uid}
+                                                card={def}
+                                                size="sm"
+                                                onClick={() => {
+                                                    soundEngine.play('click');
+                                                    setZoomCard(def);
+                                                }}
+                                            />
+                                        );
+                                    })}
+                                    {renderModifierCards(me, 'sm')}
+                                </>
                             )}
                         </div>
                     </section>
-
+                    
                     {/* 自己的手牌與排序／行動按鈕 */}
                     <section className="glass-panel rounded-3xl p-3">                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
@@ -949,6 +962,16 @@ export function GameBoard({
             {showLogDrawer && (
                 <ActionLog logs={state.logs} mode="drawer" onClose={() => setShowLogDrawer(false)} />
             )}
+
+            {/* 右下角：目前正在打出／最近使用的牌 */}
+            <ActivePlayCard
+                state={state}
+                myPlayerId={myPlayerId}
+                onInspectCard={(def) => {
+                    soundEngine.play('click');
+                    setZoomCard(def);
+                }}
+            />
 
             {/* 棄牌堆瀏覽彈窗 */}
             {showDiscardModal && !zoomCard && (() => {
