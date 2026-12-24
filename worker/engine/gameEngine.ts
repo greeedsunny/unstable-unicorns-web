@@ -3,6 +3,7 @@ import {
     NEIGH_MIN_BUFFER_MS,
     NEIGH_WINDOW_MS,
     WIN_UNICORN_COUNT,
+    EFFECT_ANIMATION_MS,
 } from '../../shared/constants';
 import type {
     ActionLogEntry,
@@ -17,6 +18,8 @@ import type {
     PlayerSlot,
     RoomSettings,
     RecentPlayInfo,
+    CardEffectEvent,
+    CardEffectKind,
 } from '../../shared/types';
 import {
     canCardBeNeighed,
@@ -81,6 +84,8 @@ export interface ServerGameState {
     neighMinExpiresAt: number | null;
     neighPassedPlayerIds: string[];
     recentPlay: RecentPlayInfo | null;
+    activeEffect: CardEffectEvent | null;
+    lastActorId: string | null;
     pendingChoice: PendingChoice | null;
     taskQueue: EngineTask[];
     turnExpiresAt: number | null;
@@ -315,6 +320,8 @@ export function createInitialGameState(
         neighMinExpiresAt: null,
         neighPassedPlayerIds: [],
         recentPlay: null,
+        activeEffect: null,
+        lastActorId: null,
         pendingChoice: null,
         taskQueue: [],
         turnExpiresAt: null,
@@ -1055,6 +1062,17 @@ export function resolveNeighStack(state: ServerGameState): void {
         });
     } else if (origDef.type === 'upgrade') {
         target.upgrades.push(original.card);
+        if (target.id !== caster.id) {
+            triggerEffect(state, {
+                kind: 'move',
+                actorPlayerId: caster.id,
+                fromPlayerId: caster.id,
+                toPlayerId: target.id,
+                toZone: 'player',
+                cardId: original.card.cardId,
+                headline: `⭐ ${caster.name} 將「${origDef.name}」放進了 ${target.name} 的升級區`,
+            });
+        }
         addLog(state, `⭐ 「${origDef.name}」放進了 ${target.name} 的升級區！`, 'upgrade' as never);
         if (origDef.id === 'upgrade_double_dutch' && target.id === caster.id) {
             state.playsRemaining += 1;
@@ -1062,6 +1080,17 @@ export function resolveNeighStack(state: ServerGameState): void {
         }
     } else if (origDef.type === 'downgrade') {
         target.downgrades.push(original.card);
+        if (target.id !== caster.id) {
+            triggerEffect(state, {
+                kind: 'move',
+                actorPlayerId: caster.id,
+                fromPlayerId: caster.id,
+                toPlayerId: target.id,
+                toZone: 'player',
+                cardId: original.card.cardId,
+                headline: `⚡ ${caster.name} 對 ${target.name} 施放降級卡「${origDef.name}」`,
+            });
+        }
         addLog(state, `⚡ 「${origDef.name}」被丟進了 ${target.name} 的降級區！`, 'danger');
         if (origDef.id === 'downgrade_tiny_stable') {
             state.taskQueue.push({ kind: 'check_tiny_stable', ownerId: target.id });
@@ -1248,7 +1277,47 @@ function resolveMagicCard(state: ServerGameState, caster: PlayerGameState, cardI
     }
 }
 
+function triggerEffect(
+    state: ServerGameState,
+    payload: Omit<CardEffectEvent, 'id' | 'expiresAt'> & { durationMs?: number }
+): void {
+    const { durationMs, ...rest } = payload;
+    state.activeEffect = {
+        ...rest,
+        id: ++state.seq,
+        expiresAt: Date.now() + (durationMs ?? EFFECT_ANIMATION_MS),
+    };
+}
+
+export function resumeAfterEffect(state: ServerGameState): void {
+    if (state.phase !== 'effect_showcase') return;
+    state.activeEffect = null;
+    if (state.taskQueue.length > 0) {
+        processTaskQueue(state);
+        return;
+    }
+    if (checkWinCondition(state)) return;
+    if (state.skipToEndTurn || state.playsRemaining <= 0) {
+        beginEndTurn(state);
+        return;
+    }
+    state.phase = 'action';
+    state.pendingChoice = null;
+    setActionTimer(state);
+}
+
 export function processTaskQueue(state: ServerGameState): void {
+    if (
+        state.activeEffect &&
+        state.activeEffect.expiresAt > Date.now() &&
+        state.phase !== 'finished' &&
+        !state.pendingChoice
+    ) {
+        state.phase = 'effect_showcase';
+        state.turnExpiresAt = null;
+        return;
+    }
+
     while (state.taskQueue.length > 0) {
         if (state.phase === 'finished') return;
         const task = state.taskQueue.shift()!;
@@ -1406,19 +1475,70 @@ export function processTaskQueue(state: ServerGameState): void {
                 const hadSkill = task.zone === 'stable' && hasActiveUnicornSkill(owner);
                 state.lassoReturns = state.lassoReturns.filter((r) => r.cardUid !== card.uid);
 
+                const effectActorId =
+                    task.reason === 'sacrifice'
+                        ? owner.id
+                        : state.lastActorId || getCurrentPlayer(state).id;
+                const effectActorName = getPlayer(state, effectActorId).name;
+
                 if (def.type === 'baby') {
                     state.nursery.push(card);
                     addLog(state, `🍼 「${def.name}」回到了托兒所。`, 'info');
+                    triggerEffect(state, {
+                        kind:
+                            task.reason === 'bounce'
+                                ? 'bounce'
+                                : task.reason === 'sacrifice'
+                                    ? 'sacrifice'
+                                    : 'destroy',
+                        actorPlayerId: effectActorId,
+                        fromPlayerId: owner.id,
+                        toZone: 'nursery',
+                        cardId: card.cardId,
+                        headline:
+                            task.reason === 'sacrifice'
+                                ? `🍼 ${owner.name} 獻祭了「${def.name}」（回托兒所）`
+                                : `💥 ${effectActorName} 讓 ${owner.name} 的「${def.name}」回到托兒所`,
+                    });
                 } else if (task.reason === 'bounce') {
                     owner.hand.push(card);
                     addLog(state, `↩️ 「${def.name}」退回 ${owner.name} 的手牌。`, 'info');
+                    triggerEffect(state, {
+                        kind: 'bounce',
+                        actorPlayerId: effectActorId,
+                        fromPlayerId: owner.id,
+                        toPlayerId: owner.id,
+                        toZone: 'hand',
+                        cardId: card.cardId,
+                        headline: `↩️ ${owner.name} 的「${def.name}」被退回手牌`,
+                    });
                 } else if (hadSkill && def.tags?.includes('flying')) {
                     owner.hand.push(card);
                     addLog(state, `🪽 「${def.name}」拍拍翅膀飛回 ${owner.name} 的手牌！`, 'magic');
+                    triggerEffect(state, {
+                        kind: 'bounce',
+                        actorPlayerId: owner.id,
+                        fromPlayerId: owner.id,
+                        toPlayerId: owner.id,
+                        toZone: 'hand',
+                        cardId: card.cardId,
+                        headline: `🪽 ${owner.name} 的「${def.name}」飛回手牌躲過一劫`,
+                    });
                 } else {
                     state.discard.push(card);
                     const act = task.reason === 'sacrifice' ? '獻祭' : '摧毀';
                     addLog(state, `💥 ${owner.name} 的「${def.name}」被${act}進入棄牌堆。`, 'danger');
+                    triggerEffect(state, {
+                        kind: task.reason === 'sacrifice' ? 'sacrifice' : 'destroy',
+                        actorPlayerId: effectActorId,
+                        fromPlayerId: owner.id,
+                        toZone: 'discard',
+                        cardId: card.cardId,
+                        headline:
+                            task.reason === 'sacrifice'
+                                ? `🔥 ${owner.name} 獻祭了「${def.name}」`
+                                : `💥 ${effectActorName} 摧毀了 ${owner.name} 的「${def.name}」`,
+                    });
                 }
 
                 if (task.zone === 'stable') {
@@ -1661,6 +1781,15 @@ export function processTaskQueue(state: ServerGameState): void {
                         `🤠 「獨角獸套索」將「${getCardDef(card.cardId).name}」歸還給 ${origin.name}！`,
                         'info'
                     );
+                    triggerEffect(state, {
+                        kind: 'move',
+                        actorPlayerId: current.id,
+                        fromPlayerId: current.id,
+                        toPlayerId: origin.id,
+                        toZone: 'player',
+                        cardId: card.cardId,
+                        headline: `🤠 套索到期！「${getCardDef(card.cardId).name}」歸還給 ${origin.name}`,
+                    });
                     if (hasBarbedWire(current) && current.hand.length > 0) {
                         state.taskQueue.unshift({
                             kind: 'discard_hand',
@@ -1735,6 +1864,17 @@ export function processTaskQueue(state: ServerGameState): void {
                 startTurn(state);
                 return;
             }
+        }
+
+        if (
+            state.activeEffect &&
+            state.activeEffect.expiresAt > Date.now() &&
+            (state.phase as string) !== 'finished' &&
+            !state.pendingChoice
+        ) {
+            state.phase = 'effect_showcase';
+            state.turnExpiresAt = null;
+            return;
         }
     }
 
@@ -1873,6 +2013,7 @@ export function handleSubmitChoice(
     if (choice.playerId !== playerId) return '不是你的選擇項目';
 
     const actor = getPlayer(state, playerId);
+    state.lastActorId = actor.id;
     const meta = choice.meta || {};
     state.pendingChoice = null;
 
@@ -2065,6 +2206,14 @@ export function handleSubmitChoice(
                 const [stolen] = target.hand.splice(idx, 1);
                 actor.hand.push(stolen);
                 addLog(state, `🕵️ ${actor.name} 從 ${target.name} 的手牌偷走了 1 張牌！`, 'danger');
+                triggerEffect(state, {
+                    kind: 'hand_steal',
+                    actorPlayerId: actor.id,
+                    fromPlayerId: target.id,
+                    toPlayerId: actor.id,
+                    toZone: 'player',
+                    headline: `🕵️ ${actor.name} 從 ${target.name} 手牌偷走了 1 張牌`,
+                });
             }
             break;
         }
@@ -2075,6 +2224,14 @@ export function handleSubmitChoice(
             actor.hand = target.hand;
             target.hand = tmp;
             addLog(state, `🔄 「不公平交易」：${actor.name} 與 ${target.name} 互換了全部手牌！`, 'magic');
+            triggerEffect(state, {
+                kind: 'hand_swap',
+                actorPlayerId: actor.id,
+                fromPlayerId: actor.id,
+                toPlayerId: target.id,
+                toZone: 'player',
+                headline: `🔄 ${actor.name} 與 ${target.name} 互換了全部手牌！`,
+            });
             break;
         }
 
@@ -2096,6 +2253,15 @@ export function handleSubmitChoice(
                     `🔬 「獨角獸縮小射線」！${target.name} 的 ${nonBabies.length} 隻獨角獸變成了 ${replaced} 隻寶寶！`,
                     'danger'
                 );
+                triggerEffect(state, {
+                    kind: 'shrink_ray',
+                    actorPlayerId: actor.id,
+                    fromPlayerId: actor.id,
+                    toPlayerId: target.id,
+                    toZone: 'player',
+                    cardId: nonBabies[0]?.cardId,
+                    headline: `🔬 ${actor.name} 對 ${target.name} 發射縮小射線！`,
+                });
                 if (hasBarbedWire(target) && target.hand.length > 0) {
                     state.taskQueue.unshift({
                         kind: 'discard_hand',
@@ -2206,6 +2372,15 @@ export function handleSubmitChoice(
                     `✨ ${actor.name} 偷取了 ${loc.owner.name} 的「${getCardDef(loc.card.cardId).name}」！`,
                     'danger'
                 );
+                triggerEffect(state, {
+                    kind: 'steal',
+                    actorPlayerId: actor.id,
+                    fromPlayerId: loc.owner.id,
+                    toPlayerId: actor.id,
+                    toZone: 'player',
+                    cardId: loc.card.cardId,
+                    headline: `🕵️ ${actor.name} 偷走了 ${loc.owner.name} 的「${getCardDef(loc.card.cardId).name}」`,
+                });
                 if (choice.handler === 'lasso_steal_unicorn') {
                     state.lassoReturns.push({ cardUid: loc.card.uid, returnToPlayerId: loc.owner.id });
                 }
@@ -2236,6 +2411,15 @@ export function handleSubmitChoice(
                     `🦭 ${actor.name} 用「迷人獨角鯨」偷走了 ${loc.owner.name} 的「${getCardDef(loc.card.cardId).name}」！`,
                     'danger'
                 );
+                triggerEffect(state, {
+                    kind: 'steal',
+                    actorPlayerId: actor.id,
+                    fromPlayerId: loc.owner.id,
+                    toPlayerId: actor.id,
+                    toZone: 'player',
+                    cardId: loc.card.cardId,
+                    headline: `🦭 ${actor.name} 偷走了 ${loc.owner.name} 的「${getCardDef(loc.card.cardId).name}」`,
+                });
             }
             break;
         }
@@ -2269,6 +2453,16 @@ export function handleSubmitChoice(
                         `🔀 ${ownOwner.name} 的「${getCardDef(ownCard.cardId).name}」與 ${oppOwner.name} 的「${getCardDef(oppCard.cardId).name}」互換！`,
                         'magic'
                     );
+                    triggerEffect(state, {
+                        kind: 'swap',
+                        actorPlayerId: actor.id,
+                        fromPlayerId: ownOwner.id,
+                        toPlayerId: oppOwner.id,
+                        toZone: 'player',
+                        cardId: ownCard.cardId,
+                        secondaryCardId: oppCard.cardId,
+                        headline: `🔀 ${ownOwner.name} 與 ${oppOwner.name} 互換了獨角獸！`,
+                    });
                     state.taskQueue.unshift(
                         { kind: 'enter_stable', ownerId: ownOwner.id, card: oppCard, triggerEnter: true },
                         { kind: 'enter_stable', ownerId: oppOwner.id, card: ownCard, triggerEnter: true }
@@ -2305,6 +2499,15 @@ export function handleSubmitChoice(
                     `↪️ 「${getCardDef(card.cardId).name}」從 ${loc.owner.name} 移動到了 ${newOwner.name}！`,
                     'magic'
                 );
+                triggerEffect(state, {
+                    kind: 'move',
+                    actorPlayerId: actor.id,
+                    fromPlayerId: loc.owner.id,
+                    toPlayerId: newOwner.id,
+                    toZone: 'player',
+                    cardId: card.cardId,
+                    headline: `↪️ ${actor.name} 將「${getCardDef(card.cardId).name}」從 ${loc.owner.name} 移給了 ${newOwner.name}`,
+                });
                 if (card.cardId === 'downgrade_tiny_stable') {
                     state.taskQueue.unshift({ kind: 'check_tiny_stable', ownerId: newOwner.id });
                 }
@@ -2430,6 +2633,7 @@ export function buildClientView(state: ServerGameState, viewerId: string): Clien
             effectiveUnicorns: getEffectiveUnicornCount(p),
             isPanda: isPandaAffected(p),
             recentPlay: state.recentPlay,
+            activeEffect: state.activeEffect,
         };
     });
 
@@ -2449,6 +2653,7 @@ export function buildClientView(state: ServerGameState, viewerId: string): Clien
         players,
         neighStack: state.neighStack,
         recentPlay: state.recentPlay,
+        activeEffect: state.activeEffect,
         neighWindowExpiresAt: state.neighWindowExpiresAt,
         neighPassedPlayerIds: state.neighPassedPlayerIds,
         canCurrentUserNeigh: canNeighNow,

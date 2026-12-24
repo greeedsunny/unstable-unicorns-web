@@ -30,6 +30,7 @@ import { CardView } from './CardView';
 import { ChoiceOverlay } from './ChoiceOverlay';
 import { NeighOverlay } from './NeighOverlay';
 import { ActivePlayCard } from './ActivePlayCard';
+import { EffectStageOverlay } from './EffectStageOverlay';
 
 interface GameBoardProps {
     state: ClientGameView;
@@ -654,6 +655,9 @@ export function GameBoard({
                         {opponents.map((opp) => {
                             const isOppTurn =
                                 state.currentPlayerId === opp.id && state.phase !== 'finished';
+                            const isEffectTarget =
+                                state.activeEffect?.fromPlayerId === opp.id ||
+                                state.activeEffect?.toPlayerId === opp.id;
                             const hasAnyCards =
                                 opp.stable.length > 0 ||
                                 opp.upgrades.length > 0 ||
@@ -661,9 +665,12 @@ export function GameBoard({
                             return (
                                 <section
                                     key={opp.id}
-                                    className={`glass-panel rounded-2xl border p-2 transition-all duration-300 sm:p-2.5 ${isOppTurn
-                                            ? 'border-amber-200/90 ring-2 ring-amber-300 shadow-[0_0_26px_rgba(251,191,36,0.65),inset_0_0_16px_rgba(251,191,36,0.18)]'
-                                            : 'border-white/15'
+                                    data-effect-zone={`player-${opp.id}`}
+                                    className={`glass-panel rounded-2xl border p-2 transition-all duration-300 sm:p-2.5 ${isEffectTarget
+                                            ? 'border-rose-300 ring-2 ring-rose-400 shadow-[0_0_28px_rgba(244,63,94,0.8)]'
+                                            : isOppTurn
+                                                ? 'border-amber-200/90 ring-2 ring-amber-300 shadow-[0_0_26px_rgba(251,191,36,0.65),inset_0_0_16px_rgba(251,191,36,0.18)]'
+                                                : 'border-white/15'
                                         }`}
                                 >
                                     <div className="flex items-start justify-between gap-2">
@@ -730,11 +737,15 @@ export function GameBoard({
                                 <Layers className="h-3.5 w-3.5 text-amber-200 sm:h-4 sm:w-4" />
                                 牌庫 {state.deckCount}
                             </div>
-                            <div className="inline-flex items-center gap-1 rounded-xl bg-pink-500/25 px-2 py-1 sm:gap-1.5 sm:px-2.5 sm:py-1.5">
+                            <div
+                                data-effect-zone="nursery"
+                                className="inline-flex items-center gap-1 rounded-xl bg-pink-500/25 px-2 py-1 sm:gap-1.5 sm:px-2.5 sm:py-1.5"
+                            >
                                 🍼 托兒所 {state.nurseryCount}
                             </div>
                             <button
                                 type="button"
+                                data-effect-zone="discard"
                                 disabled={state.discardCount === 0}
                                 onClick={() => {
                                     soundEngine.play('click');
@@ -772,13 +783,15 @@ export function GameBoard({
                             >
                                 <Sparkles className="h-3.5 w-3.5 shrink-0" />
                                 <span>
-                                    {waitingForOtherChoice
-                                        ? `等待 ${waitingActorName} 做出選擇…`
-                                        : isMyTurn
-                                            ? state.playsUsed > 0
-                                                ? `雙倍跳繩：可再出 ${state.playsRemaining} 張牌`
-                                                : '輪到你！請選 1 張牌打出，或改為多抽 1 張'
-                                            : `等待 ${currentActor?.name || '玩家'} 行動中…`}
+                                    {state.phase === 'effect_showcase'
+                                        ? '✨ 技能效果發動中…'
+                                        : waitingForOtherChoice
+                                            ? `等待 ${waitingActorName} 做出選擇…`
+                                            : isMyTurn
+                                                ? state.playsUsed > 0
+                                                    ? `雙倍跳繩：可再出 ${state.playsRemaining} 張牌`
+                                                    : '輪到你！請選 1 張牌打出，或改為多抽 1 張'
+                                                : `等待 ${currentActor?.name || '玩家'} 行動中…`}
                                 </span>
                             </div>
                         </div>
@@ -786,9 +799,13 @@ export function GameBoard({
 
                     {/* 自己的馬廄（含升級／降級整張卡圖與回合發光框） */}
                     <section
-                        className={`glass-panel rounded-2xl border p-2.5 transition-all duration-300 sm:p-3 ${isMyActiveTurn
-                                ? 'border-pink-200/90 ring-2 ring-pink-300 shadow-[0_0_28px_rgba(244,114,182,0.7),inset_0_0_18px_rgba(251,191,36,0.2)]'
-                                : 'border-white/15'
+                        data-effect-zone={`player-${me.id}`}
+                        className={`glass-panel rounded-2xl border p-2.5 transition-all duration-300 sm:p-3 ${state.activeEffect?.fromPlayerId === me.id ||
+                                state.activeEffect?.toPlayerId === me.id
+                                ? 'border-rose-300 ring-2 ring-rose-400 shadow-[0_0_30px_rgba(244,63,94,0.85)]'
+                                : isMyActiveTurn
+                                    ? 'border-pink-200/90 ring-2 ring-pink-300 shadow-[0_0_28px_rgba(244,114,182,0.7),inset_0_0_18px_rgba(251,191,36,0.2)]'
+                                    : 'border-white/15'
                             }`}
                     >
                         {renderPlayerHeader(me)}
@@ -822,7 +839,7 @@ export function GameBoard({
                     </section>
 
                     {/* 自己的手牌與長按拖曳排序／行動按鈕 */}
-                    <section className="glass-panel rounded-3xl p-3">
+                    <section data-effect-zone={`hand-${myPlayerId}`} className="glass-panel rounded-3xl p-3">
                         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-cute text-xs font-bold text-pink-100 sm:text-sm">

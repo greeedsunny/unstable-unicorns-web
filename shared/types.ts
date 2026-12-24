@@ -59,6 +59,7 @@ export type GamePhase =
     | 'neigh_window'
     | 'resolving_choice'
     | 'end_turn'
+    | 'effect_showcase'
     | 'finished';
 
 export interface RoomOverview {
@@ -159,6 +160,30 @@ export interface RecentPlayInfo {
     updatedAt: number;
 }
 
+export type CardEffectKind =
+    | 'destroy'
+    | 'sacrifice'
+    | 'bounce'
+    | 'steal'
+    | 'move'
+    | 'swap'
+    | 'hand_steal'
+    | 'hand_swap'
+    | 'shrink_ray';
+
+export interface CardEffectEvent {
+    id: number;
+    kind: CardEffectKind;
+    actorPlayerId: string;
+    fromPlayerId?: string;
+    toPlayerId?: string;
+    toZone?: 'player' | 'hand' | 'discard' | 'nursery';
+    cardId?: string;
+    secondaryCardId?: string;
+    headline: string;
+    expiresAt: number;
+}
+
 export interface ClientGameView {
     roomCode: string;
     phase: GamePhase;
@@ -175,6 +200,7 @@ export interface ClientGameView {
     players: ClientPlayerView[];
     neighStack: NeighStackEntry[];
     recentPlay: RecentPlayInfo | null;
+    activeEffect: CardEffectEvent | null;
     neighWindowExpiresAt: number | null;
     neighPassedPlayerIds: string[];
     canCurrentUserNeigh: boolean;

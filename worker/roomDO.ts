@@ -28,6 +28,7 @@ import {
     handleSubmitChoice,
     resolveNeighStack,
     type ServerGameState,
+    resumeAfterEffect,
 } from './engine/gameEngine';
 
 declare const WebSocketPair: {
@@ -46,7 +47,7 @@ export class GameRoom {
 
     private neighTimer: ReturnType<typeof setTimeout> | null = null;
     private aiTimer: ReturnType<typeof setTimeout> | null = null;
-    private turnTimer: ReturnType<typeof setTimeout> | null = null;
+    private turnTimer: ReturnType<typeof setTimeout> | null = null; private effectTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(private readonly state: DurableObjectState) { }
 
@@ -287,6 +288,10 @@ export class GameRoom {
                     return;
                 }
                 this.clearAllTimers();
+                if (this.effectTimer) {
+                    clearTimeout(this.effectTimer);
+                    this.effectTimer = null;
+                }
                 this.game = createInitialGameState(this.roomCode, this.slots, this.settings);
                 this.broadcastAll();
                 this.scheduleTimersAndAI();
@@ -349,6 +354,19 @@ export class GameRoom {
         if (!this.game || this.game.phase === 'finished') return;
 
         const game = this.game;
+        // 0. 特效動畫鎖：等所有玩家看完飛行／摧毀特效後才推進下一步
+        if (game.phase === 'effect_showcase') {
+            const remaining = game.activeEffect
+                ? Math.max(50, game.activeEffect.expiresAt - Date.now())
+                : 50;
+            this.effectTimer = setTimeout(() => {
+                if (!this.game || this.game.phase !== 'effect_showcase') return;
+                resumeAfterEffect(this.game);
+                this.broadcastAll();
+                this.scheduleTimersAndAI();
+            }, remaining);
+            return;
+        }
 
         // 1. 嘶鳴倒數視窗（方案 B：最長 4 秒，全員略過保留 1.2 秒展示緩衝）
         if (game.phase === 'neigh_window') {

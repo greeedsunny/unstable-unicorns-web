@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Eye, EyeOff, ShieldAlert, Sparkles, Zap } from 'lucide-react';
 import { getCardDef } from '@shared/cards/coreDeck';
 import { NEIGH_MIN_BUFFER_MS, NEIGH_WINDOW_MS } from '@shared/constants';
-import type { ClientGameView } from '@shared/types';
+import type { CardInstance, ClientGameView } from '@shared/types';
 import { soundEngine } from '../audio/soundEngine';
 import { CardView } from './CardView';
 
@@ -61,8 +61,23 @@ export function NeighOverlay({
     const pct = Math.min(100, (remainingMs / Math.max(1, barMaxMs)) * 100);
 
     const myPlayer = state.players.find((p) => p.id === myPlayerId);
-    const myInstants = (myPlayer?.hand || []).filter(
-        (c) => getCardDef(c.cardId).type === 'instant'
+    const myInstantGroups = Array.from(
+        (myPlayer?.hand || [])
+            .filter((c) => getCardDef(c.cardId).type === 'instant')
+            .reduce((map, card) => {
+                const existing = map.get(card.cardId);
+                if (existing) {
+                    existing.count += 1;
+                } else {
+                    map.set(card.cardId, { card, count: 1 });
+                }
+                return map;
+            }, new Map<string, { card: CardInstance; count: number }>())
+            .values()
+    ).sort(
+        (a, b) =>
+            Number(a.card.cardId === 'instant_super_neigh') -
+            Number(b.card.cardId === 'instant_super_neigh')
     );
     const hasPassed = state.neighPassedPlayerIds.includes(myPlayerId);
 
@@ -107,11 +122,15 @@ export function NeighOverlay({
                 {/* 狀態標題 */}
                 <div
                     className={`mt-5 mb-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-cute text-xs font-black sm:mt-0 ${willResolve
-                        ? 'bg-emerald-400/25 text-emerald-100 ring-1 ring-emerald-300/50'
-                        : 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-300/60'
+                            ? 'bg-emerald-400/25 text-emerald-100 ring-1 ring-emerald-300/50'
+                            : 'bg-rose-500/30 text-rose-100 ring-1 ring-rose-300/60'
                         }`}
                 >
-                    {willResolve ? <Sparkles className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+                    {willResolve ? (
+                        <Sparkles className="h-3.5 w-3.5" />
+                    ) : (
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                    )}
                     {willResolve ? '目前狀態：魔法將要生效' : '目前狀態：將被「嘶鳴」阻擋！'}
                 </div>
 
@@ -153,7 +172,7 @@ export function NeighOverlay({
                     </div>
                 )}
 
-                {/* 倒數星軌條（至少 10 秒展示，可嘶鳴時最長 30 秒） */}
+                {/* 倒數星軌條（至少 5 秒展示，可嘶鳴時最長 30 秒） */}
                 <div className="w-full overflow-hidden rounded-full bg-white/15 p-0.5">
                     <div
                         style={{ width: `${pct}%` }}
@@ -164,27 +183,28 @@ export function NeighOverlay({
                     剩餘 {(remainingMs / 1000).toFixed(1)} 秒
                 </p>
 
-                {/* 可反制時的操作按鈕 */}
-                {state.canCurrentUserNeigh && myInstants.length > 0 ? (
+                {/* 可反制時的操作按鈕（同種嘶鳴合併為一顆） */}
+                {state.canCurrentUserNeigh && myInstantGroups.length > 0 ? (
                     <div className="mt-4 flex w-full flex-col gap-2">
                         <div className="flex flex-wrap justify-center gap-2">
-                            {myInstants.map((inst) => {
+                            {myInstantGroups.map(({ card: inst, count }) => {
                                 const def = getCardDef(inst.cardId);
                                 const isSuper = def.id === 'instant_super_neigh';
                                 return (
                                     <button
-                                        key={inst.uid}
+                                        key={def.id}
                                         type="button"
                                         onClick={() => {
                                             soundEngine.play('neigh');
                                             onNeighPlay(inst.uid);
                                         }}
                                         className={`flex-1 rounded-2xl px-4 py-2.5 font-cute text-sm font-black shadow-lg transition hover:brightness-110 active:scale-95 ${isSuper
-                                            ? 'bg-gradient-to-r from-amber-300 via-pink-400 to-rose-500 text-white'
-                                            : 'bg-gradient-to-r from-rose-500 to-pink-500 text-white'
+                                                ? 'bg-gradient-to-r from-amber-300 via-pink-400 to-rose-500 text-white'
+                                                : 'bg-gradient-to-r from-rose-500 to-pink-500 text-white'
                                             }`}
                                     >
                                         🚫 {def.name}
+                                        {count > 1 ? ` ×${count}` : ''}
                                     </button>
                                 );
                             })}
