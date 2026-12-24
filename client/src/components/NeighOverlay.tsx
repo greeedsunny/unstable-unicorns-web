@@ -104,8 +104,17 @@ export function NeighOverlay({
     }
 
     return (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-purple-950/65 p-4 backdrop-blur-sm">
-            <div className="glass-panel relative flex w-full max-w-md flex-col items-center rounded-3xl p-5 text-center shadow-2xl">
+        <div
+            onClick={() => {
+                soundEngine.play('click');
+                setHidden(true);
+            }}
+            className="fixed inset-0 z-40 flex items-center justify-center bg-purple-950/65 p-4 backdrop-blur-sm"
+        >
+            <div
+                onClick={(e) => e.stopPropagation()}
+                className="glass-panel relative flex w-full max-w-md flex-col items-center rounded-3xl p-5 text-center shadow-2xl"
+            >
                 {/* 右上角隱藏按鈕 */}
                 <button
                     type="button"

@@ -287,11 +287,6 @@ export class GameRoom {
                     if (ws) this.send(ws, { type: 'error', message: '至少需要 2 位玩家（或加入電腦）才能開始' });
                     return;
                 }
-                this.clearAllTimers();
-                if (this.effectTimer) {
-                    clearTimeout(this.effectTimer);
-                    this.effectTimer = null;
-                }
                 this.game = createInitialGameState(this.roomCode, this.slots, this.settings);
                 this.broadcastAll();
                 this.scheduleTimersAndAI();
@@ -347,8 +342,11 @@ export class GameRoom {
             clearTimeout(this.turnTimer);
             this.turnTimer = null;
         }
+        if (this.effectTimer) {
+            clearTimeout(this.effectTimer);
+            this.effectTimer = null;
+        }
     }
-
     private scheduleTimersAndAI(): void {
         this.clearAllTimers();
         if (!this.game || this.game.phase === 'finished') return;

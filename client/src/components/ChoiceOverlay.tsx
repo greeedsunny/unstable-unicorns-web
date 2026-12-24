@@ -177,8 +177,17 @@ export function ChoiceOverlay({
         choice.kind === 'select_pile_card';
 
     return (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-purple-950/70 p-4 backdrop-blur-sm">
-            <div className="glass-panel relative flex max-h-[88vh] w-full max-w-2xl flex-col rounded-3xl p-5">
+        <div
+            onClick={() => {
+                soundEngine.play('click');
+                setHidden(true);
+            }}
+            className="fixed inset-0 z-40 flex items-center justify-center bg-purple-950/70 p-4 backdrop-blur-sm"
+        >
+            <div
+                onClick={(e) => e.stopPropagation()}
+                className="glass-panel relative flex max-h-[88vh] w-full max-w-2xl flex-col rounded-3xl p-5"
+            >
                 {/* 右上角隱藏按鈕 */}
                 <button
                     type="button"
